@@ -1,3 +1,5 @@
+import { toRgbaArray } from './color.js'
+
 const str4 = (buf, off) => Buffer.from(buf.buffer, buf.byteOffset + off, 4).toString('ascii')
 
 const readU24LE = (buf, off) => buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16)
@@ -120,14 +122,9 @@ async function decodeAnimatedWebp(input, webpDecode) {
     const { width, height, loop, background, frames: rawFrames } = parseAnimatedWebp(input)
     if (!rawFrames.length) return { width, height, loop, background, frames: [] }
 
-    const [br, bg, bb, ba] = background
+    // Like libwebp, start from and dispose to transparent. The ANIM background
+    // color is only a hint and would give stickers a solid backdrop.
     const canvas = new Uint8Array(width * height * 4)
-    if (br || bg || bb || ba) {
-        for (let i = 0; i < canvas.length; i += 4) {
-            canvas[i] = br; canvas[i + 1] = bg
-            canvas[i + 2] = bb; canvas[i + 3] = ba
-        }
-    }
 
     const out = []
 
@@ -193,8 +190,7 @@ async function decodeAnimatedWebp(input, webpDecode) {
                     const cx = frame.left + x
                     if (cx < 0 || cx >= width) continue
                     const d = (cy * width + cx) * 4
-                    canvas[d] = br; canvas[d + 1] = bg
-                    canvas[d + 2] = bb; canvas[d + 3] = ba
+                    canvas.fill(0, d, d + 4)
                 }
             }
         }
@@ -242,12 +238,12 @@ function buildAnimatedWebpContainer(encodedFrames, { width, height, loop = 0, ba
         writeU24LE(chunk, 14, width - 1)         // frame width - 1
         writeU24LE(chunk, 17, height - 1)        // frame height - 1
         writeU24LE(chunk, 20, duration)
-        chunk[23] = 0x00                         // alpha-blend, dispose:none (full-frame, doesn't matter)
+        chunk[23] = 0x02                         // no-blend: each frame is a full canvas and replaces the last
         subChunks.copy(chunk, 24)
         anmfChunks.push(chunk)
     }
 
-    const [r, g, b, a] = background
+    const [r, g, b, a] = toRgbaArray(background)
     const anim = Buffer.alloc(14)
     anim.write('ANIM', 0, 'ascii')
     anim.writeUInt32LE(6, 4)
