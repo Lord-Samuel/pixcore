@@ -35,11 +35,6 @@ function hslToRgb(h, s, l) {
     };
 }
 
-function parseHsl(h, s, l, a = 1) {
-    const { r, g, b } = hslToRgb(h, s, l);
-    return { r, g, b, a };
-}
-
 /**
  * Parse a CSS-style color string into {r,g,b,a} with r/g/b in 0-255 and a in 0-1.
  * Supports: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(...), rgba(...), hsl(...), hsla(...),
@@ -57,47 +52,43 @@ function parseColor(input) {
 
     if (str.startsWith('#')) {
         const hex = str.slice(1)
-        if (hex.length === 3 || hex.length === 4) {
-            const r = parseInt(hex[0] + hex[0], 16)
-            const g = parseInt(hex[1] + hex[1], 16)
-            const b = parseInt(hex[2] + hex[2], 16)
-            const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1
-            return { r, g, b, a }
+        if (!/^([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(hex)) {
+            throw new Error(`Invalid hex color: ${input}`)
         }
-        if (hex.length === 6 || hex.length === 8) {
-            const r = parseInt(hex.slice(0, 2), 16)
-            const g = parseInt(hex.slice(2, 4), 16)
-            const b = parseInt(hex.slice(4, 6), 16)
-            const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1
-            return { r, g, b, a }
-        }
-        throw new Error(`Invalid hex color: ${input}`)
+        const full = hex.length <= 4 ? [...hex].map(c => c + c).join('') : hex
+        const byte = i => parseInt(full.slice(i, i + 2), 16)
+        return { r: byte(0), g: byte(2), b: byte(4), a: full.length === 8 ? byte(6) / 255 : 1 }
     }
 
-    // RGB/RGBA
-    const rgbMatch = str.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/)
-    if (rgbMatch) {
-        const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(parseFloat(v))))
-        return {
-            r: clamp255(rgbMatch[1]),
-            g: clamp255(rgbMatch[2]),
-            b: clamp255(rgbMatch[3]),
-            a: rgbMatch[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(rgbMatch[4]))) : 1
+    // rgb()/rgba()/hsl()/hsla(), with comma or space syntax
+    const fn = str.match(/^(rgb|hsl)a?\(([^()]*)\)$/)
+    if (fn) {
+        const parts = fn[2].trim().split(/\s*[,/]\s*|\s+/)
+        const valid = parts.every(p => /^[+-]?(\d+\.?\d*|\.\d+)(%|deg)?$/.test(p))
+        if (valid && (parts.length === 3 || parts.length === 4)) {
+            const num = parts.map(parseFloat)
+            let a = 1
+            if (parts.length === 4) a = parts[3].endsWith('%') ? num[3] / 100 : num[3]
+            a = Math.max(0, Math.min(1, a))
+            if (fn[1] === 'hsl') return { ...hslToRgb(num[0], num[1] / 100, num[2] / 100), a }
+            const [r, g, b] = [0, 1, 2].map(i => {
+                const v = parts[i].endsWith('%') ? num[i] * 2.55 : num[i]
+                return Math.max(0, Math.min(255, Math.round(v)))
+            })
+            return { r, g, b, a }
         }
-    }
-
-    // HSL/HSLA
-    const hslMatch = str.match(/^hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%\s*(?:,\s*([\d.]+)\s*)?\)$/)
-    if (hslMatch) {
-        return parseHsl(
-            parseFloat(hslMatch[1]),
-            parseFloat(hslMatch[2]) / 100,
-            parseFloat(hslMatch[3]) / 100,
-            hslMatch[4] !== undefined ? parseFloat(hslMatch[4]) : 1
-        )
     }
 
     throw new Error(`Unrecognized color format: ${input}`)
 }
 
-export { parseColor }
+/** Background option (array, color string or {r,g,b,a}) -> [r,g,b,a], all 0-255. */
+function toRgbaArray(input) {
+    if (Array.isArray(input) || ArrayBuffer.isView(input)) {
+        return [input[0] || 0, input[1] || 0, input[2] || 0, input[3] ?? 255]
+    }
+    const c = parseColor(input)
+    return [c.r, c.g, c.b, Math.round(c.a * 255)]
+}
+
+export { parseColor, toRgbaArray }
