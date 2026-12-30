@@ -70,6 +70,55 @@ function parseCmapLookup(buf, cmapOffset) {
     return () => 0
 }
 
+/** Glyph ids listed by an OpenType Coverage table, in coverage order. */
+function parseCoverage(buf, off) {
+    const format = u16(buf, off)
+    const count = u16(buf, off + 2)
+    const glyphs = []
+    for (let i = 0; i < count; i++) {
+        if (format === 1) glyphs.push(u16(buf, off + 4 + i * 2))
+        else {
+            const rec = off + 4 + i * 6
+            for (let g = u16(buf, rec); g <= u16(buf, rec + 2); g++) glyphs.push(g)
+        }
+    }
+    return glyphs
+}
+
+/**
+ * Collect every ligature substitution in GSUB (lookup type 4, or type 7
+ * wrapping it): first glyph id -> [{ rest: [glyph ids], glyph }], longest first.
+ * Emoji fonts build flags and other multi-codepoint emoji this way.
+ */
+function parseLigatures(buf, gsubOff) {
+    const ligatures = new Map()
+    const lookupList = gsubOff + u16(buf, gsubOff + 8)
+    for (let i = 0; i < u16(buf, lookupList); i++) {
+        const lookup = lookupList + u16(buf, lookupList + 2 + i * 2)
+        const type = u16(buf, lookup)
+        for (let j = 0; j < u16(buf, lookup + 4); j++) {
+            let st = lookup + u16(buf, lookup + 6 + j * 2)
+            if (type === 7) {
+                if (u16(buf, st + 2) !== 4) continue
+                st += u32(buf, st + 4)
+            } else if (type !== 4) continue
+            parseCoverage(buf, st + u16(buf, st + 2)).forEach((first, k) => {
+                const set = st + u16(buf, st + 6 + k * 2)
+                const list = ligatures.get(first) || []
+                for (let n = 0; n < u16(buf, set); n++) {
+                    const lig = set + u16(buf, set + 2 + n * 2)
+                    const rest = []
+                    for (let c = 0; c < u16(buf, lig + 2) - 1; c++) rest.push(u16(buf, lig + 4 + c * 2))
+                    list.push({ rest, glyph: u16(buf, lig) })
+                }
+                list.sort((a, b) => b.rest.length - a.rest.length)
+                ligatures.set(first, list)
+            })
+        }
+    }
+    return ligatures
+}
+
 /**
  * Parse a color bitmap emoji font (CBDT/CBLC tables — e.g. Noto Color Emoji).
  * These fonts have no vector outlines; every glyph is an embedded PNG image.
@@ -93,6 +142,7 @@ function parseColorBitmapFont(buf) {
     const cblcOff = tables.CBLC.offset
     const cbdtOff = tables.CBDT.offset
     const numSizes = u32(buf, cblcOff + 4)
+    const ligatures = tables.GSUB ? parseLigatures(buf, tables.GSUB.offset) : new Map()
 
     function findIndexSubTable(glyphIndex) {
         for (let s = 0; s < numSizes; s++) {
@@ -116,15 +166,38 @@ function parseColorBitmapFont(buf) {
     }
 
     const glyphCache = new Map()
-    function getGlyphImage(codepoint) {
-        if (glyphCache.has(codepoint)) return glyphCache.get(codepoint)
-        const result = computeGlyphImage(codepoint)
-        glyphCache.set(codepoint, result)
+    function getGlyphById(gid) {
+        if (glyphCache.has(gid)) return glyphCache.get(gid)
+        const result = computeGlyphImage(gid)
+        glyphCache.set(gid, result)
         return result
     }
 
-    function computeGlyphImage(codepoint) {
-        const gid = codepointToGlyphIndex(codepoint)
+    const getGlyphImage = codepoint => getGlyphById(codepointToGlyphIndex(codepoint))
+
+    /**
+     * Longest multi-codepoint emoji (flag, keycap...) starting at chars[start].
+     * Returns { glyph, length } (length in chars consumed) or null.
+     */
+    function matchSequence(chars, start) {
+        const gidAt = i => codepointToGlyphIndex(chars[i].codePointAt(0))
+        for (const { rest, glyph } of ligatures.get(gidAt(start)) || []) {
+            let i = start + 1, matched = 0
+            while (matched < rest.length && i < chars.length) {
+                if (chars[i] !== '\uFE0F') {
+                    if (gidAt(i) !== rest[matched]) break
+                    matched++
+                }
+                i++
+            }
+            if (matched !== rest.length) continue
+            const image = getGlyphById(glyph)
+            if (image) return { glyph: image, length: i - start }
+        }
+        return null
+    }
+
+    function computeGlyphImage(gid) {
         if (gid === 0) return null
 
         const location = findIndexSubTable(gid)
@@ -180,7 +253,7 @@ function parseColorBitmapFont(buf) {
         throw new Error(`emojiFont: unsupported CBDT imageFormat ${imageFormat} (only 17 and 19 are implemented)`)
     }
 
-    return { getGlyphImage }
+    return { getGlyphImage, matchSequence }
 }
 
 const emojiFontCache = new Map()
