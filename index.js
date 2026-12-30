@@ -1,8 +1,10 @@
 import { decode } from './src/decode.js'
 import * as ops from './src/ops.js'
 import * as encode from './src/encode.js'
+import { videoInfo, decodeVideoFrame } from './src/video.js'
 import { writeExif } from './src/exif.js'
 import { createCanvas } from './src/canvas.js'
+import { toRgbaArray } from './src/color.js'
 
 class PixCore {
     constructor(img) {
@@ -94,6 +96,10 @@ class PixCore {
         return this._apply(img => {
             const w = width === undefined ? img.width - left : width
             const h = height === undefined ? img.height - top : height
+            if (![left, top, w, h].every(Number.isInteger) || left < 0 || top < 0 || w < 1 || h < 1 ||
+                left + w > img.width || top + h > img.height) {
+                throw new Error(`extract: region ${w}x${h} at (${left},${top}) is outside the ${img.width}x${img.height} image`)
+            }
             return ops.crop(img, left, top, w, h)
         })
     }
@@ -112,7 +118,7 @@ class PixCore {
         // non-background content across every frame, then crop every frame
         // to that same rectangle — rather than trimming each frame to its
         // own independent (and possibly differently-sized) content box.
-        const background = opts.background ?? Array.from(this._frames[0].data.slice(0, 4))
+        const background = opts.background ? toRgbaArray(opts.background) : Array.from(this._frames[0].data.slice(0, 4))
         const { width, height } = this._frames[0]
         let top = height, bottom = -1, left = width, right = -1
 
@@ -183,6 +189,7 @@ class PixCore {
     flop() { return this._apply(img => ops.flop(img)) }
 
     rotate(degrees = 90) {
+        if (degrees % 90 !== 0) throw new Error(`rotate: degrees must be a multiple of 90, got ${degrees}`)
         const steps = ((Math.round(degrees / 90) % 4) + 4) % 4
         return this._apply(img => {
             let out = img
@@ -218,9 +225,15 @@ class PixCore {
     }
 }
 
-async function read(buffer) {
-    const decoded = await decode(buffer)
+/** `options` apply to MP4 input only: { start, duration, fps, maxSize }. */
+async function read(buffer, options) {
+    const decoded = await decode(buffer, options)
     return new PixCore(decoded)
+}
+
+/** One video frame as a still: { at: seconds, maxSize }. */
+async function extractFrame(buffer, options) {
+    return new PixCore(await decodeVideoFrame(buffer, options))
 }
 
 function fromCanvas(canvas) {
@@ -259,4 +272,5 @@ async function writeAnimated(frames, opts = {}) {
     return encode.toAnimatedWebp(resolved, { ...opts, loop })
 }
 
-export { read, PixCore, createCanvas, fromCanvas, writeAnimated }
+export { read, extractFrame, videoInfo, PixCore, createCanvas, fromCanvas, writeAnimated }
+export default { read, extractFrame, videoInfo, PixCore, createCanvas, fromCanvas, writeAnimated }
