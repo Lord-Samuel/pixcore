@@ -84,6 +84,12 @@ class PixCore {
             if (!h) h = Math.round(img.height * (w / img.width))
             if (!w) w = Math.round(img.width * (h / img.height))
 
+            if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) {
+                throw new Error(
+                    `resize: target size ${w}x${h} is invalid — width and height must be positive integers`
+                )
+            }
+
             if (fit === 'cover') return ops.resizeCover(img, w, h)
             if (fit === 'contain') return ops.resizeContain(img, w, h, { background })
             return ops.resizeSmooth(img, w, h)
