@@ -1,0 +1,133 @@
+/** Minimal MP4/MOV demuxer: pulls the H.264 video track's samples and timing. */
+
+function boxes(buf, start, end) {
+    const out = []
+    for (let off = start; off + 8 <= end;) {
+        let size = buf.readUInt32BE(off), head = 8
+        const type = buf.toString('latin1', off + 4, off + 8)
+        if (size === 1) { size = Number(buf.readBigUInt64BE(off + 8)); head = 16 }
+        else if (size === 0) size = end - off
+        if (size < head) break
+        out.push({ type, start: off + head, end: Math.min(off + size, end) })
+        off += size
+    }
+    return out
+}
+
+const child = (buf, box, type) => box && boxes(buf, box.start, box.end).find(b => b.type === type)
+const path = (buf, box, ...types) => types.reduce((b, t) => child(buf, b, t), box)
+
+const isMp4 = buf => buf.length >= 12 && ['ftyp', 'moov'].includes(buf.toString('latin1', 4, 8))
+
+function sampleTable(buf, stbl, timescale) {
+    const get = t => child(buf, stbl, t)
+    const u32 = o => buf.readUInt32BE(o)
+
+    const stsz = get('stsz'), fixed = u32(stsz.start + 4), count = u32(stsz.start + 8)
+    const samples = Array.from({ length: count }, (_, i) => ({ size: fixed || u32(stsz.start + 12 + i * 4) }))
+
+    // chunk offsets + sample-to-chunk -> per-sample file offset
+    const co = get('stco') || get('co64'), wide = co.type === 'co64'
+    const chunks = Array.from({ length: u32(co.start + 4) }, (_, i) =>
+        wide ? Number(buf.readBigUInt64BE(co.start + 8 + i * 8)) : u32(co.start + 8 + i * 4))
+    const stsc = get('stsc'), runs = u32(stsc.start + 4)
+    for (let r = 0, s = 0; r < runs; r++) {
+        const e = stsc.start + 8 + r * 12
+        const last = r + 1 < runs ? u32(e + 12) - 1 : chunks.length
+        for (let c = u32(e) - 1; c < last; c++) {
+            let off = chunks[c]
+            for (let n = 0; n < u32(e + 4) && s < count; n++, s++) {
+                samples[s].offset = off
+                off += samples[s].size
+            }
+        }
+    }
+
+    // decode times (stts) plus composition offsets (ctts, needed for B-frames)
+    const expand = (box, fn) => {
+        if (!box) return
+        for (let e = 0, i = 0; e < u32(box.start + 4); e++) {
+            const at = box.start + 8 + e * 8
+            for (let n = 0; n < u32(at) && i < count; n++, i++) fn(samples[i], at + 4)
+        }
+    }
+    let dts = 0
+    expand(get('stts'), (s, at) => { s.pts = dts; s.duration = u32(at); dts += s.duration })
+    expand(get('ctts'), (s, at) => { s.pts += buf.readInt32BE(at) })
+
+    const first = samples.reduce((m, s) => Math.min(m, s.pts), Infinity)
+    for (const s of samples) {
+        s.time = (s.pts - first) / timescale
+        s.length = s.duration / timescale
+    }
+    return samples
+}
+
+function readMp4(buf) {
+    const top = boxes(buf, 0, buf.length)
+    const moov = top.find(b => b.type === 'moov')
+    if (!moov) throw new Error('mp4: no "moov" box (file is incomplete or not an MP4)')
+
+    for (const trak of boxes(buf, moov.start, moov.end).filter(b => b.type === 'trak')) {
+        const mdia = child(buf, trak, 'mdia')
+        const hdlr = child(buf, mdia, 'hdlr')
+        if (!hdlr || buf.toString('latin1', hdlr.start + 8, hdlr.start + 12) !== 'vide') continue
+
+        const stbl = path(buf, mdia, 'minf', 'stbl')
+        const stsd = child(buf, stbl, 'stsd')
+        const entry = boxes(buf, stsd.start + 8, stsd.end)[0]
+        if (!['avc1', 'avc3'].includes(entry.type)) {
+            throw new Error(`mp4: unsupported video codec "${entry.type}" (only H.264 is supported)`)
+        }
+        const width = buf.readUInt16BE(entry.start + 24)
+        const height = buf.readUInt16BE(entry.start + 26)
+        const extra = boxes(buf, entry.start + 78, entry.end)
+
+        const avcC = extra.find(b => b.type === 'avcC')
+        const nalSize = (buf[avcC.start + 4] & 3) + 1
+        const paramSets = []
+        let off = avcC.start + 5
+        for (const mask of [0x1f, 0xff]) { // SPS list, then PPS list
+            for (let n = buf[off++] & mask; n > 0; n--) {
+                const len = buf.readUInt16BE(off)
+                paramSets.push(buf.subarray(off + 2, off + 2 + len))
+                off += 2 + len
+            }
+        }
+
+        // colour description, if the file has one
+        const colr = extra.find(b => b.type === 'colr' && buf.toString('latin1', b.start, b.start + 4) === 'nclx')
+        const bt709 = colr ? buf.readUInt16BE(colr.start + 8) === 1 : height >= 720
+        const fullRange = colr ? !!(buf[colr.start + 10] & 0x80) : false
+
+        // display rotation from the track header matrix (phone videos)
+        const tkhd = child(buf, trak, 'tkhd')
+        const m = tkhd.start + (buf[tkhd.start] === 1 ? 52 : 40)
+        const rotation = (Math.round(Math.atan2(buf.readInt32BE(m + 4), buf.readInt32BE(m)) / (Math.PI / 2)) * 90 + 360) % 360
+
+        const mdhd = child(buf, mdia, 'mdhd')
+        const timescale = buf.readUInt32BE(mdhd.start + (buf[mdhd.start] === 1 ? 20 : 12))
+        const samples = sampleTable(buf, stbl, timescale)
+        if (!samples.length) {
+            throw new Error('mp4: no samples in the video track (fragmented MP4 is not supported)')
+        }
+        const duration = samples.reduce((d, s) => Math.max(d, s.time + s.length), 0)
+
+        return { width, height, rotation, bt709, fullRange, nalSize, paramSets, samples, duration }
+    }
+    throw new Error('mp4: no video track found')
+}
+
+function parseMp4(buf) {
+    try {
+        return readMp4(buf)
+    } catch (error) {
+        // a short or damaged file trips Buffer bounds checks or missing boxes
+        if (error instanceof RangeError || error instanceof TypeError) {
+            throw new Error('mp4: file is truncated or damaged', { cause: error })
+        }
+        throw error
+    }
+}
+
+export { parseMp4, isMp4 }

@@ -1,0 +1,165 @@
+import { parseMp4 } from './mp4.js'
+import { createH264Decoder } from './h264.js'
+import { rotate90, resizeSmooth } from './ops.js'
+
+const START_CODE = Buffer.from([0, 0, 0, 1])
+
+/** MP4 length-prefixed NAL units -> Annex B, with SPS/PPS ahead of IDR frames. */
+function accessUnit(buf, video, sample) {
+    if (!(sample.offset + sample.size <= buf.length)) throw new Error('mp4: file is truncated or damaged')
+    const parts = []
+    let idr = false
+    for (let off = sample.offset, end = off + sample.size; off + video.nalSize <= end;) {
+        const len = buf.readUIntBE(off, video.nalSize)
+        off += video.nalSize
+        const nal = buf.subarray(off, Math.min(off + len, end))
+        if ((nal[0] & 0x1f) === 5) idr = true
+        parts.push(START_CODE, nal)
+        off += len
+    }
+    if (idr) parts.unshift(...video.paramSets.flatMap(p => [START_CODE, p]))
+    return { data: Buffer.concat(parts), idr }
+}
+
+function toRgba({ width, height, yuv }, { bt709, fullRange }) {
+    const data = new Uint8ClampedArray(width * height * 4)
+    const cw = (width + 1) >> 1, ch = (height + 1) >> 1
+    const uOff = width * height, vOff = uOff + cw * ch
+    const yScale = fullRange ? 1 : 255 / 219
+    const cScale = fullRange ? 1 : 255 / 224
+    const [kr, kb] = bt709 ? [0.2126, 0.0722] : [0.299, 0.114]
+    const kg = 1 - kr - kb
+    const rv = 2 * (1 - kr) * cScale, bu = 2 * (1 - kb) * cScale
+    const gu = bu * kb / kg, gv = rv * kr / kg
+
+    for (let y = 0, d = 0; y < height; y++) {
+        const row = (y >> 1) * cw
+        for (let x = 0; x < width; x++, d += 4) {
+            const luma = (yuv[y * width + x] - (fullRange ? 0 : 16)) * yScale
+            const u = yuv[uOff + row + (x >> 1)] - 128
+            const v = yuv[vOff + row + (x >> 1)] - 128
+            data[d] = luma + rv * v
+            data[d + 1] = luma - gu * u - gv * v
+            data[d + 2] = luma + bu * u
+            data[d + 3] = 255
+        }
+    }
+    return { data: new Uint8Array(data.buffer), width, height }
+}
+
+/** Upright RGBA image, scaled so its longest side is at most maxSize. */
+function finish(frame, video, maxSize) {
+    let img = toRgba(frame, video)
+    const scale = maxSize ? Math.min(1, maxSize / Math.max(img.width, img.height)) : 1
+    if (scale < 1) {
+        img = resizeSmooth(img, Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)))
+    }
+    for (let i = 0; i < video.rotation / 90; i++) img = rotate90(img)
+    return img
+}
+
+/** Display-order sample covering `time` (seconds). */
+function indexAt(shown, time) {
+    let lo = 0, hi = shown.length - 1
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (shown[mid].time <= time + 1e-6) lo = mid
+        else hi = mid - 1
+    }
+    return lo
+}
+
+/** Decode just far enough to collect the wanted frames: Map(sample -> image). */
+async function decodeSamples(buf, video, wanted, maxSize) {
+    const { samples } = video
+    const earliest = Math.min(...[...wanted].map(s => s.time))
+
+    // Skip ahead to the last IDR frame at or before the first wanted time.
+    let start = 0
+    for (let i = 1; i < samples.length; i++) {
+        if (samples[i].time <= earliest && accessUnit(buf, video, samples[i]).idr) start = i
+    }
+
+    // The decoder emits in display order, so the n-th output is the n-th by time.
+    const order = samples.slice(start).sort((a, b) => a.pts - b.pts)
+    const decoder = await createH264Decoder()
+    const found = new Map()
+    let n = 0
+    const collect = frame => {
+        if (!frame) return false
+        const sample = order[n++]
+        if (wanted.has(sample)) found.set(sample, finish(frame, video, maxSize))
+        return true
+    }
+
+    for (let i = start; i < samples.length && found.size < wanted.size; i++) {
+        collect(decoder.push(accessUnit(buf, video, samples[i]).data))
+    }
+    while (found.size < wanted.size && collect(decoder.flush()));
+
+    if (found.size < wanted.size) throw new Error('video: could not decode the requested frames (corrupt or unsupported stream)')
+    return found
+}
+
+const byTime = video => [...video.samples].sort((a, b) => a.pts - b.pts)
+
+function videoInfo(input) {
+    const video = parseMp4(Buffer.from(input))
+    const turned = video.rotation % 180 !== 0
+    return {
+        format: 'mp4',
+        codec: 'h264',
+        width: turned ? video.height : video.width,
+        height: turned ? video.width : video.height,
+        rotation: video.rotation,
+        duration: video.duration,
+        frames: video.samples.length,
+        fps: video.samples.length / video.duration
+    }
+}
+
+/** The single frame on screen at `at` seconds. */
+async function decodeVideoFrame(input, { at = 0, maxSize } = {}) {
+    const buf = Buffer.from(input)
+    const video = parseMp4(buf)
+    if (!(at >= 0)) throw new Error(`video: "at" must be a time in seconds >= 0, got ${at}`)
+    const shown = byTime(video)
+    const sample = shown[indexAt(shown, at)]
+    const img = (await decodeSamples(buf, video, new Set([sample]), maxSize)).get(sample)
+    return { ...img, format: 'mp4', originalSize: buf.length }
+}
+
+/** Sampled frames of a clip, in the same shape as a decoded animated WebP. */
+async function decodeVideo(input, { start = 0, duration = 10, fps = 10, maxSize = 512 } = {}) {
+    const buf = Buffer.from(input)
+    const video = parseMp4(buf)
+    if (!(fps > 0) || !(duration > 0) || !(start >= 0)) throw new Error('video: start, duration and fps must be positive numbers')
+    if (start >= video.duration) throw new Error(`video: start ${start}s is past the end (${video.duration.toFixed(2)}s)`)
+
+    const shown = byTime(video)
+    const length = Math.min(duration, video.duration - start)
+    const count = Math.max(1, Math.ceil(length * fps - 1e-6))
+    const picks = [] // { sample, duration in ms }, repeats merged
+    for (let i = 0; i < count; i++) {
+        const sample = shown[indexAt(shown, start + i / fps)]
+        const ms = Math.round(Math.min((i + 1) / fps, length) * 1000) - Math.round(i / fps * 1000)
+        const last = picks[picks.length - 1]
+        if (last?.sample === sample) last.duration += ms
+        else picks.push({ sample, duration: ms })
+    }
+
+    const images = await decodeSamples(buf, video, new Set(picks.map(p => p.sample)), maxSize)
+    const frames = picks.map(p => {
+        const img = images.get(p.sample)
+        return { ...img, duration: p.duration, format: 'raw', originalSize: img.data.length }
+    })
+    const still = frames.length === 1
+    return {
+        ...frames[0],
+        format: 'mp4',
+        originalSize: buf.length,
+        ...(still ? {} : { animated: true, frames, loop: 0 })
+    }
+}
+
+export { videoInfo, decodeVideoFrame, decodeVideo }
