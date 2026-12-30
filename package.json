@@ -33,7 +33,9 @@
   "author": "Samuel Rebix",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "test": "node --test",
+    "lint": "node --check index.js && node --check src/animated.js && node --check src/canvas.js && node --check src/color.js && node --check src/decode.js && node --check src/emoji.js && node --check src/encode.js && node --check src/exif.js && node --check src/ops.js && node --check src/raster.js",
+    "prepack": "npm test"
   },
   "dependencies": {
     "@jsquash/webp": "^1.5.0",
@@ -46,5 +48,11 @@
   },
   "engines": {
     "node": ">=16.0.0"
-  }
+  },
+  "files": [
+    "index.js",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ]
 }
