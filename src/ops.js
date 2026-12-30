@@ -483,7 +483,10 @@ function findContentBounds({ data, width, height }, { threshold = 10, background
 
 function trim({ data, width, height }, opts = {}) {
     const box = findContentBounds({ data, width, height }, opts);
-    if (!box) return { data: new Uint8Array(0), width: 0, height: 0 };
+    // Entire image matches the background: nothing to trim. Return the image
+    // unchanged (matches the animated trim path, which no-ops in this case) —
+    // a 0x0 result would make downstream encoders emit invalid files.
+    if (!box) return { data, width, height };
     return crop({ data, width, height }, box.left, box.top, box.right - box.left + 1, box.bottom - box.top + 1);
 }
 
