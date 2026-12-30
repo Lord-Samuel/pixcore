@@ -1,3 +1,31 @@
+import { toRgbaArray } from './color.js'
+
+// Filtering must happen on premultiplied alpha, otherwise the (invisible)
+// color of transparent pixels bleeds into edges as dark fringes.
+function premultiply(img) {
+    if (!detectAlphaUsage(img)) return img
+    const data = new Uint8Array(img.data)
+    for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3] / 255
+        for (let c = 0; c < 3; c++) data[i + c] = Math.round(data[i + c] * a)
+    }
+    return { data, width: img.width, height: img.height, premultiplied: true }
+}
+
+function unpremultiply({ data, width, height }) {
+    for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3]
+        for (let c = 0; c < 3; c++) data[i + c] = a ? Math.min(255, Math.round(data[i + c] * 255 / a)) : 0
+    }
+    return { data, width, height }
+}
+
+function filtered(img, fn) {
+    const source = premultiply(img)
+    const out = fn(source)
+    return source.premultiplied ? unpremultiply(out) : out
+}
+
 function crop({ data, width, height }, x, y, w, h) {
     x = Math.max(0, Math.min(x, width - 1));
     y = Math.max(0, Math.min(y, height - 1));
@@ -73,13 +101,15 @@ function downsampleBy2({ data, width, height }, { halveW = true, halveH = true }
 function resizeSmooth(img, targetW, targetH) {
     targetW = Math.max(1, Math.round(targetW));
     targetH = Math.max(1, Math.round(targetH));
-    let current = img;
+    const source = premultiply(img);
+    let current = source;
     while (current.width >= targetW * 2 || current.height >= targetH * 2) {
         const halveW = current.width >= targetW * 2;
         const halveH = current.height >= targetH * 2;
         current = downsampleBy2(current, { halveW, halveH });
     }
-    return resizeBilinear(current, targetW, targetH);
+    const out = resizeBilinear(current, targetW, targetH);
+    return source.premultiplied ? unpremultiply(out) : out;
 }
 
 function resizeBilinear({ data, width, height }, targetW, targetH) {
@@ -280,10 +310,9 @@ function tint({ data, width, height }, [r, g, b]) {
 }
 
 /** box blur - separable */
-function blur({ data, width, height }, radius = 2) {
+function blur(img, radius = 2) {
     radius = Math.max(1, Math.round(radius));
-    const horiz = boxBlurPass({ data, width, height }, radius, true);
-    return boxBlurPass(horiz, radius, false);
+    return filtered(img, src => boxBlurPass(boxBlurPass(src, radius, true), radius, false));
 }
 
 function boxBlurPass({ data, width, height }, radius, isHorizontal) {
@@ -330,13 +359,13 @@ function boxBlurPass({ data, width, height }, radius, isHorizontal) {
 }
 
 /** unsharp-mask sharpen via 3x3 convolution */
-function sharpen({ data, width, height }, amount = 1) {
+function sharpen(img, amount = 1) {
     const kernel = [
         0, -1 * amount, 0,
         -1 * amount, 4 * amount + 1, -1 * amount,
         0, -1 * amount, 0
     ];
-    return convolve3x3({ data, width, height }, kernel);
+    return filtered(img, src => convolve3x3(src, kernel));
 }
 
 function convolve3x3({ data, width, height }, kernel) {
@@ -407,12 +436,12 @@ function clamp8(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
 
 /** pad canvas with fill color */
 function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right = 0, background = [0, 0, 0, 0] }) {
+    background = toRgbaArray(background);
     const newW = width + left + right;
     const newH = height + top + bottom;
     const out = new Uint8Array(newW * newH * 4);
     // Fill via a Uint32 view — single native fill instead of 4 writes/pixel.
-    const r = background[0] || 0, g = background[1] || 0, b = background[2] || 0;
-    const a = background[3] ?? 255;
+    const [r, g, b, a] = background;
     if (r || g || b || a) {
         new Uint32Array(out.buffer).fill(
             (r | (g << 8) | (b << 16) | (a << 24)) >>> 0
@@ -433,9 +462,7 @@ function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right 
  * image matches the background (nothing to keep).
  */
 function findContentBounds({ data, width, height }, { threshold = 10, background } = {}) {
-    if (!background) {
-        background = [data[0], data[1], data[2], data[3]];
-    }
+    background = background ? toRgbaArray(background) : [data[0], data[1], data[2], data[3]];
     const matchesBg = (i) => {
         return Math.abs(data[i] - background[0]) <= threshold &&
                Math.abs(data[i + 1] - background[1]) <= threshold &&
@@ -483,13 +510,15 @@ function findContentBounds({ data, width, height }, { threshold = 10, background
 
 function trim({ data, width, height }, opts = {}) {
     const box = findContentBounds({ data, width, height }, opts);
-    if (!box) return { data: new Uint8Array(0), width: 0, height: 0 };
+    if (!box) return { data, width, height }; // all background: nothing to trim
     return crop({ data, width, height }, box.left, box.top, box.right - box.left + 1, box.bottom - box.top + 1);
 }
 
 /** overlay with proper alpha blending. */
 function composite(base, overlayImg, { left = 0, top = 0 } = {}) {
     const out = new Uint8Array(base.data);
+    left = Math.round(left);
+    top = Math.round(top);
     for (let row = 0; row < overlayImg.height; row++) {
         const dstRow = row + top;
         if (dstRow < 0 || dstRow >= base.height) continue;
@@ -544,19 +573,18 @@ function detectAlphaUsage({ data }) {
 }
 
 function computeStats({ data }) {
-    let r = 0, g = 0, b = 0, a = 0;
+    const channels = [0, 1, 2, 3].map(() => ({ min: 255, max: 0, mean: 0 }));
     const pixels = data.length / 4;
     for (let i = 0; i < data.length; i += 4) {
-        r += data[i]; g += data[i + 1]; b += data[i + 2]; a += data[i + 3];
+        for (let c = 0; c < 4; c++) {
+            const v = data[i + c], ch = channels[c];
+            if (v < ch.min) ch.min = v;
+            if (v > ch.max) ch.max = v;
+            ch.mean += v;
+        }
     }
-    return {
-        channels: [
-            { mean: r / pixels },
-            { mean: g / pixels },
-            { mean: b / pixels },
-            { mean: a / pixels }
-        ]
-    };
+    for (const ch of channels) ch.mean /= pixels;
+    return { channels };
 }
 
 export {
