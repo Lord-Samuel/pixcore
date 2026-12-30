@@ -3,6 +3,16 @@ import jpeg from 'jpeg-js'
 import { createRequire } from 'module'
 import { readFile } from 'fs/promises'
 import { isAnimatedWebp, decodeAnimatedWebp } from './animated.js'
+import { isMp4 } from './mp4.js'
+import { decodeVideo } from './video.js'
+import { readJpegOrientation } from './exif.js'
+import { flip, flop, rotate90 } from './ops.js'
+
+// EXIF orientation value -> operations that turn the stored pixels upright.
+const ORIENT = {
+    2: [flop], 3: [flip, flop], 4: [flip], 5: [rotate90, flop],
+    6: [rotate90], 7: [rotate90, flip], 8: [rotate90, rotate90, rotate90]
+}
 
 const require = createRequire(import.meta.url)
 
@@ -49,19 +59,23 @@ function sniffFormat(buffer) {
         buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50) {
         return 'webp';
     }
-    throw new Error('Unsupported image format (only PNG/JPEG/WebP input supported)');
+    if (isMp4(buffer)) return 'mp4';
+    throw new Error('Unsupported format (only PNG/JPEG/WebP images and H.264 MP4 video)');
 }
 
-async function decode(buffer) {
+async function decode(buffer, options) {
     const format = sniffFormat(buffer);
     const originalSize = buffer.length;
+    if (format === 'mp4') return decodeVideo(buffer, options);
     if (format === 'png') {
         const png = PNG.sync.read(buffer);
         return { data: new Uint8Array(png.data), width: png.width, height: png.height, format, originalSize };
     }
     if (format === 'jpeg') {
         const raw = jpeg.decode(buffer, { useTArray: true });
-        return { data: raw.data, width: raw.width, height: raw.height, format, originalSize };
+        let image = { data: raw.data, width: raw.width, height: raw.height };
+        for (const op of ORIENT[readJpegOrientation(buffer)] || []) image = op(image);
+        return { ...image, format, originalSize };
     }
     const webpDecode = await getWebpDecoder();
 
