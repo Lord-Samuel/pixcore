@@ -63,8 +63,13 @@ async function initWebPEncoder() {
     }
 }
 
+function clampQuality(q) {
+    if (typeof q !== 'number' || Number.isNaN(q)) return 80
+    return Math.min(100, Math.max(0, Math.round(q)))
+}
+
 function toJpeg({ data, width, height }, quality = 80) {
-    const encoded = jpeg.encode({ data, width, height }, quality)
+    const encoded = jpeg.encode({ data, width, height }, clampQuality(quality))
     return Buffer.from(encoded.data)
 }
 
@@ -87,7 +92,7 @@ async function toWebp({ data, width, height }, quality = 80) {
         height
     }
     
-    const encoded = await webpEncodeFn(imageData, { quality })
+    const encoded = await webpEncodeFn(imageData, { quality: clampQuality(quality) })
     return Buffer.from(encoded)
 }
 
@@ -116,7 +121,7 @@ async function toAnimatedWebp(frames, { quality = 80, loop = 0, background = [0,
             width: frame.width,
             height: frame.height
         }
-        const encoded = await webpEncodeFn(imageData, { quality })
+        const encoded = await webpEncodeFn(imageData, { quality: clampQuality(quality) })
         encodedFrames.push({ webpBuffer: Buffer.from(encoded), duration: frame.duration ?? 100 })
     }
 
