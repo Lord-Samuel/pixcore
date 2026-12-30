@@ -156,22 +156,49 @@ function makeGradientSampler({ type = 'linear', from = { x: 0, y: 0 }, to, stops
 function isGradientDescriptor(input) {
     return input && typeof input === 'object' && (input.type === 'linear' || input.type === 'radial')
 }
-function offsetContours(contours, amount) {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-    for (const ring of contours) for (const p of ring) {
-        if (p.x < minX) minX = p.x
-        if (p.x > maxX) maxX = p.x
-        if (p.y < minY) minY = p.y
-        if (p.y > maxY) maxY = p.y
+function signedArea(ring) {
+    let sum = 0
+    for (let i = 0; i < ring.length - 1; i++) sum += ring[i].x * ring[i + 1].y - ring[i + 1].x * ring[i].y
+    return sum
+}
+
+/**
+ * Outline of a line of the given width along every contour segment, with round
+ * joins and caps. All pieces wind the same way, so a nonzero fill unions them.
+ */
+function strokeContours(contours, width) {
+    const r = width / 2
+    const out = []
+    const add = ring => {
+        ring.push(ring[0])
+        if (signedArea(ring) < 0) ring.reverse()
+        out.push(ring)
     }
-    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
-    const w = maxX - minX, h = maxY - minY
-    const sx = w > 0 ? (w + amount * 2) / w : 1
-    const sy = h > 0 ? (h + amount * 2) / h : 1
-    return contours.map(ring => ring.map(p => ({
-        x: cx + (p.x - cx) * sx,
-        y: cy + (p.y - cy) * sy
-    })))
+    const sides = Math.max(8, Math.min(32, Math.ceil(r * 4)))
+    for (const ring of contours) {
+        for (let i = 0; i < ring.length; i++) {
+            const a = ring[i], b = ring[i + 1]
+            add(Array.from({ length: sides }, (_, k) => {
+                const t = (k / sides) * Math.PI * 2
+                return { x: a.x + r * Math.cos(t), y: a.y + r * Math.sin(t) }
+            }))
+            if (!b) continue
+            const len = Math.hypot(b.x - a.x, b.y - a.y)
+            if (!len) continue
+            const nx = -(b.y - a.y) / len * r, ny = (b.x - a.x) / len * r
+            add([
+                { x: a.x + nx, y: a.y + ny }, { x: b.x + nx, y: b.y + ny },
+                { x: b.x - nx, y: b.y - ny }, { x: a.x - nx, y: a.y - ny }
+            ])
+        }
+    }
+    return out
+}
+
+function isOpaque(fill) {
+    if (!fill) return false
+    if (isGradientDescriptor(fill)) return normalizeStops(fill.stops || []).every(s => s.a >= 1)
+    return parseColor(fill).a >= 1
 }
 
 class Canvas {
@@ -205,16 +232,27 @@ class Canvas {
         }
     }
 
+    /** Fill plus a stroke that sits entirely outside the shape. */
+    _outlineShape(inner, outer, fill, stroke) {
+        if (stroke) {
+            // Under an opaque fill, paint the whole outer shape (no seam).
+            // Otherwise cut the inner shape out so only a ring is painted.
+            const ring = isOpaque(fill) ? outer : [...outer, ...inner.map(c => [...c].reverse())]
+            this._fillContours(ring, stroke)
+        }
+        if (fill) this._fillContours(inner, fill)
+    }
+
+    /** Fill plus a stroke centered on the path (painted under the fill). */
+    _strokeAndFill(contours, fill, stroke, strokeWidth) {
+        if (stroke && strokeWidth > 0) this._fillContours(strokeContours(contours, strokeWidth), stroke)
+        if (fill) this._fillContours(contours, fill)
+    }
+
     rect({ x, y, width, height, radius = 0, fill, stroke, strokeWidth = 1 }) {
         const contours = commandsToContours(rectCommands(x, y, width, height, radius))
-        if (stroke) {
-            // Full strokeWidth expansion, stroke sits outside the shape.
-            const strokeContours = commandsToContours(
-                rectCommands(x - strokeWidth, y - strokeWidth, width + strokeWidth * 2, height + strokeWidth * 2, radius + strokeWidth)
-            )
-            this._fillContours(strokeContours, stroke)
-        }
-        if (fill) this._fillContours(contours, fill)
+        const outer = stroke ? commandsToContours(rectCommands(x - strokeWidth, y - strokeWidth, width + strokeWidth * 2, height + strokeWidth * 2, radius + strokeWidth)) : []
+        this._outlineShape(contours, outer, fill, stroke)
         return this
     }
 
@@ -224,12 +262,8 @@ class Canvas {
 
     ellipse({ x, y, rx, ry, fill, stroke, strokeWidth = 1 }) {
         const contours = commandsToContours(ellipseCommands(x, y, rx, ry))
-        if (stroke) {
-            // Full strokeWidth expansion, stroke sits outside the shape.
-            const strokeContours = commandsToContours(ellipseCommands(x, y, rx + strokeWidth, ry + strokeWidth))
-            this._fillContours(strokeContours, stroke)
-        }
-        if (fill) this._fillContours(contours, fill)
+        const outer = stroke ? commandsToContours(ellipseCommands(x, y, rx + strokeWidth, ry + strokeWidth)) : []
+        this._outlineShape(contours, outer, fill, stroke)
         return this
     }
 
@@ -255,14 +289,39 @@ class Canvas {
      */
     async text(str, { x, y, size = 24, color = '#000000', font, align = 'left', strokeColor, strokeWidth = 0, emojiFont = BUNDLED_EMOJI_FONT, colorFont } = {}) {
         if (!font) throw new Error('canvas.text() requires a font file path via { font }')
+        const { loadedFont, colorFontObj, runs, totalWidth } = await this._layout(str, { size, font, emojiFont, colorFont })
+
+        let cursorX = x
+        if (align === 'center') cursorX = x - totalWidth / 2
+        else if (align === 'right') cursorX = x - totalWidth
+
+        for (const run of runs) {
+            if (run.type === 'text') {
+                const path = loadedFont.getPath(run.str, cursorX, y, size)
+                const contours = commandsToContours(path.commands)
+                this._strokeAndFill(contours, color, strokeColor, strokeWidth)
+                cursorX += loadedFont.getAdvanceWidth(run.str, size)
+            } else if (run.type === 'colr') {
+                const paths = colorFontObj.getPaths(run.char, cursorX, y, size, { fill: color })
+                for (const path of paths) {
+                    this._fillContours(commandsToContours(path.commands), path.fill || color)
+                }
+                cursorX += colorFontObj.getAdvanceWidth(run.char, size)
+            } else {
+                cursorX += await this._drawEmojiGlyph(run.glyph, cursorX, y, size)
+            }
+        }
+        return this
+    }
+
+    async _layout(str, { size, font, emojiFont, colorFont }) {
         const loadedFont = await loadFont(font)
         const colorFontObj = colorFont ? await loadFont(colorFont) : null
         const bitmapFont = emojiFont ? loadColorBitmapFont(emojiFont) : null
 
-        // Keycap-base characters exist in emoji fonts' cmaps only to support
-        // keycap sequences (digit + U+20E3 -> 1️⃣), which isn't composed here
-        // (same class of limitation as flags/ZWJ). A bare '5', '#', or '*' in
-        // normal text must never be hijacked into a tiny colored glyph.
+        // Digits, '#' and '*' are in emoji fonts only as keycap bases, so on
+        // their own they stay normal text. Full keycap sequences and flags
+        // are matched as ligatures first.
         const KEYCAP_BASES = new Set([0x23, 0x2A, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
 
         // Partition into runs: consecutive plain codepoints are batched into
@@ -270,7 +329,18 @@ class Canvas {
         // codepoint (via either color-font format) is its own run.
         const runs = []
         let currentText = ''
-        for (const ch of str) { // for...of a string iterates by codepoint, handling surrogate pairs correctly
+        const chars = Array.from(str) // split by codepoint, keeping surrogate pairs together
+        for (let i = 0; i < chars.length; i++) {
+            const ch = chars[i]
+            // Variation selectors only pick emoji/text style; they have no glyph.
+            if (ch === '\uFE0F' || ch === '\uFE0E') continue
+            const sequence = bitmapFont?.matchSequence(chars, i)
+            if (sequence) {
+                if (currentText) { runs.push({ type: 'text', str: currentText }); currentText = '' }
+                runs.push({ type: 'emoji', glyph: sequence.glyph })
+                i += sequence.length - 1
+                continue
+            }
             const codepoint = ch.codePointAt(0)
             const isKeycapBase = KEYCAP_BASES.has(codepoint)
             const colorGlyph = (!isKeycapBase && colorFontObj) ? colorFontObj.charToGlyph(ch) : null
@@ -298,29 +368,7 @@ class Canvas {
             else if (run.type === 'colr') totalWidth += colorFontObj.getAdvanceWidth(run.char, size)
             else totalWidth += (run.glyph.advance / run.glyph.ppemY) * size
         }
-
-        let cursorX = x
-        if (align === 'center') cursorX = x - totalWidth / 2
-        else if (align === 'right') cursorX = x - totalWidth
-
-        for (const run of runs) {
-            if (run.type === 'text') {
-                const path = loadedFont.getPath(run.str, cursorX, y, size)
-                const contours = commandsToContours(path.commands)
-                if (strokeColor && strokeWidth > 0) this._fillContours(offsetContours(contours, strokeWidth / 2), strokeColor)
-                this._fillContours(contours, color)
-                cursorX += loadedFont.getAdvanceWidth(run.str, size)
-            } else if (run.type === 'colr') {
-                const paths = colorFontObj.getPaths(run.char, cursorX, y, size, { fill: color })
-                for (const path of paths) {
-                    this._fillContours(commandsToContours(path.commands), path.fill || color)
-                }
-                cursorX += colorFontObj.getAdvanceWidth(run.char, size)
-            } else {
-                cursorX += await this._drawEmojiGlyph(run.glyph, cursorX, y, size)
-            }
-        }
-        return this
+        return { loadedFont, colorFontObj, runs, totalWidth }
     }
 
     /** Decode + scale + composite one emoji bitmap glyph; returns its scaled advance width. */
@@ -345,7 +393,7 @@ class Canvas {
         const left = Math.round(cursorX + glyph.bearingX * scale)
         const top = Math.round(y - glyph.bearingY * scale)
         const result = composite({ data: this.data, width: this.width, height: this.height }, resized, { left, top })
-        this.data = result.data
+        this.data.set(result.data) // in place, so toImage()/fromCanvas() stay live
 
         return glyph.advance * scale
     }
@@ -384,8 +432,7 @@ class Canvas {
 
     path({ commands, fill, stroke, strokeWidth = 1 }) {
         const contours = commandsToContours(commands)
-        if (stroke) this._fillContours(offsetContours(contours, strokeWidth / 2), stroke)
-        if (fill) this._fillContours(contours, fill)
+        this._strokeAndFill(contours, fill, stroke, strokeWidth)
         return this
     }
 
@@ -412,8 +459,7 @@ class Canvas {
         commands.push({ type: 'Z' })
 
         const contours = commandsToContours(commands)
-        if (stroke) this._fillContours(offsetContours(contours, strokeWidth / 2), stroke)
-        if (fill) this._fillContours(contours, fill)
+        this._strokeAndFill(contours, fill, stroke, strokeWidth)
         return this
     }
 
@@ -425,8 +471,7 @@ class Canvas {
             { type: 'Z' }
         ]
         const contours = commandsToContours(commands)
-        if (stroke) this._fillContours(offsetContours(contours, strokeWidth / 2), stroke)
-        if (fill) this._fillContours(contours, fill)
+        this._strokeAndFill(contours, fill, stroke, strokeWidth)
         return this
     }
 
@@ -452,29 +497,25 @@ class Canvas {
         return this.polygon({ points: vertices, fill, stroke, strokeWidth })
     }
 
-    async textBg(str, { x, y, size = 24, color = '#000000', font, align = 'left', bg = 'rgba(0,0,0,0.5)', bgPadding = 10, borderRadius = 6 }) {
+    async textBg(str, { bg = 'rgba(0,0,0,0.5)', bgPadding = 10, borderRadius = 6, ...opts } = {}) {
+        const { x, y, size = 24, font, align = 'left', emojiFont = BUNDLED_EMOJI_FONT, colorFont } = opts
         if (!font) throw new Error('canvas.textBg() requires a font file path via { font }')
-        const loadedFont = await loadFont(font)
+        const { totalWidth } = await this._layout(str, { size, font, emojiFont, colorFont })
 
         let drawX = x
-        let textWidth = loadedFont.getAdvanceWidth(str, size)
-
-        if (align === 'center') {
-            drawX = x - textWidth / 2
-        } else if (align === 'right') {
-            drawX = x - textWidth
-        }
+        if (align === 'center') drawX = x - totalWidth / 2
+        else if (align === 'right') drawX = x - totalWidth
 
         this.rect({
             x: drawX - bgPadding,
             y: y - size - bgPadding,
-            width: textWidth + bgPadding * 2,
+            width: totalWidth + bgPadding * 2,
             height: size + bgPadding * 2,
             radius: borderRadius,
             fill: bg
         })
 
-        await this.text(str, { x: drawX, y, size, color, font, align: 'left' })
+        await this.text(str, { ...opts, x: drawX, align: 'left' })
         return this
     }
 
