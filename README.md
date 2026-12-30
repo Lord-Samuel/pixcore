@@ -9,7 +9,7 @@ A fast, chainable image processing and canvas library for Node.js — decode, tr
 No native compilation step. No prebuilt binaries to fetch per-platform. Just JavaScript and WebAssembly.
 
 ```js
-import pix from 'pixcore'
+import * as pix from 'pixcore'
 
 const sticker = await (await pix.read(imageBuffer))
   .resize(512, 512, { fit: 'contain' })
@@ -40,7 +40,7 @@ Requires Node.js 16+. Ships as an ES module (`import`, not `require`).
 ## Quick start
 
 ```js
-import pix from 'pixcore'
+import * as pix from 'pixcore'
 import fs from 'fs/promises'
 
 const buffer = await fs.readFile('./photo.jpg')
@@ -55,6 +55,30 @@ await fs.writeFile('./thumbnail.png', thumbnail)
 ```
 
 Reading auto-detects PNG, JPEG, WebP, or animated WebP from the buffer's contents — no need to specify the source format.
+
+## MP4 video (decode only)
+
+No ffmpeg and no native build: H.264 is decoded by a bundled OpenH264 WebAssembly module.
+
+```js
+import * as pix from 'pixcore'
+import { readFileSync } from 'fs'
+
+const mp4 = readFileSync('clip.mp4')
+
+pix.videoInfo(mp4) // { width, height, duration, fps, frames, rotation, ... }
+
+// one frame (seconds)
+const jpg = await (await pix.extractFrame(mp4, { at: 2.5 })).jpeg().toBuffer()
+
+// animated WebP
+const clip = await pix.read(mp4, { start: 0, duration: 6, fps: 10, maxSize: 512 })
+const webp = await clip.webp({ quality: 70 }).toBuffer()
+```
+
+`read()` defaults: the first 10 seconds, 10 fps, longest side 512px. All frames are held in memory, so raise these with care on a phone. `extractFrame()` keeps full resolution unless `maxSize` is given.
+
+Supported: H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: HEVC/H.265, VP9, AV1, fragmented MP4, audio, MP4 encoding. H.264 is patent-encumbered; check licensing before commercial distribution.
 
 ## API
 
@@ -169,7 +193,7 @@ const out = await (await pix.read(animatedBuffer))
 Draw shapes and text from scratch, or use a canvas as a layer to composite onto a decoded image.
 
 ```js
-import pix from 'pixcore'
+import * as pix from 'pixcore'
 
 const canvas = pix.createCanvas(400, 400, { background: '#fff9e6' })
 
@@ -254,7 +278,7 @@ Regular text fonts don't contain emoji glyphs, and real color-emoji fonts use fo
 
 `colorFont` is tried first per character, falling back to `emojiFont`, then to leaving the character unrendered with a `console.warn` explaining why.
 
-**Known limitation:** flag emoji, skin-tone modifiers, and ZWJ sequences (e.g. family/profession emoji) require combining multiple codepoints into one glyph via font ligature rules, which isn't implemented — each codepoint in a sequence resolves independently. Standalone emoji (the vast majority) are unaffected.
+**Flags and keycaps** work with the bundled font (it includes their ligatures; Noto Color Emoji, SIL Open Font License). **Known limitation:** skin-tone and ZWJ sequences (e.g. family/profession emoji) aren't in the bundled subset, so their parts render separately. A full CBDT Noto Color Emoji passed as `emojiFont` supports the sequences its ligature table defines.
 
 ### Using a canvas as a layer
 
