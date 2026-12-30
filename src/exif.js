@@ -126,4 +126,35 @@ function writeExif(webpBuffer, { width, height }, metadata = {}) {
     return out
 }
 
-export { writeExif, buildExifData }
+/** EXIF orientation (1-8) of a JPEG buffer; 1 if absent or unreadable. */
+function readJpegOrientation(buf) {
+    let off = 2
+    while (off + 4 <= buf.length && buf[off] === 0xff) {
+        const marker = buf[off + 1]
+        if (marker === 0xda) break
+        const end = off + 2 + ((buf[off + 2] << 8) | buf[off + 3])
+        if (marker === 0xe1 && end <= buf.length &&
+            String.fromCharCode(...buf.subarray(off + 4, off + 10)) === 'Exif\0\0') {
+            const t = buf.subarray(off + 10, end)
+            if (t.length < 8) return 1
+            const le = t[0] === 0x49
+            const u16 = o => le ? t[o] | (t[o + 1] << 8) : (t[o] << 8) | t[o + 1]
+            const u32 = o => le ? u16(o) + u16(o + 2) * 65536 : u16(o) * 65536 + u16(o + 2)
+            const ifd = u32(4)
+            if (ifd + 2 > t.length) return 1
+            for (let i = 0; i < u16(ifd); i++) {
+                const entry = ifd + 2 + i * 12
+                if (entry + 12 > t.length) break
+                if (u16(entry) === 0x0112) {
+                    const v = u16(entry + 8)
+                    return v >= 1 && v <= 8 ? v : 1
+                }
+            }
+            return 1
+        }
+        off = end
+    }
+    return 1
+}
+
+export { writeExif, buildExifData, readJpegOrientation }
