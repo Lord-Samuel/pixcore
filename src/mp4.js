@@ -19,7 +19,28 @@ const path = (buf, box, ...types) => types.reduce((b, t) => child(buf, b, t), bo
 
 const isMp4 = buf => buf.length >= 12 && ['ftyp', 'moov'].includes(buf.toString('latin1', 4, 8))
 
-function sampleTable(buf, stbl, timescale) {
+/** First real edit of the track: where playback starts and how long it lasts. */
+function readEdit(buf, trak, moov) {
+    const elst = path(buf, trak, 'edts', 'elst')
+    if (!elst) return null
+    const wide = buf[elst.start] === 1
+    const read = (o, signed) => wide
+        ? Number(signed ? buf.readBigInt64BE(o) : buf.readBigUInt64BE(o))
+        : (signed ? buf.readInt32BE(o) : buf.readUInt32BE(o))
+    const step = wide ? 20 : 12
+    const count = buf.readUInt32BE(elst.start + 4)
+    for (let i = 0; i < count; i++) {
+        const at = elst.start + 8 + i * step
+        const mediaTime = read(at + (wide ? 8 : 4), true)
+        if (mediaTime < 0) continue // empty edit (a delay before the video)
+        const mvhd = child(buf, moov, 'mvhd')
+        const movieScale = buf.readUInt32BE(mvhd.start + (buf[mvhd.start] === 1 ? 20 : 12))
+        return { mediaTime, duration: read(at, false) / movieScale }
+    }
+    return null
+}
+
+function sampleTable(buf, stbl, timescale, edit) {
     const get = t => child(buf, stbl, t)
     const u32 = o => buf.readUInt32BE(o)
 
@@ -33,7 +54,7 @@ function sampleTable(buf, stbl, timescale) {
     const stsc = get('stsc'), runs = u32(stsc.start + 4)
     for (let r = 0, s = 0; r < runs; r++) {
         const e = stsc.start + 8 + r * 12
-        const last = r + 1 < runs ? u32(e + 12) - 1 : chunks.length
+        const last = Math.min(r + 1 < runs ? u32(e + 12) - 1 : chunks.length, chunks.length)
         for (let c = u32(e) - 1; c < last; c++) {
             let off = chunks[c]
             for (let n = 0; n < u32(e + 4) && s < count; n++, s++) {
@@ -55,7 +76,7 @@ function sampleTable(buf, stbl, timescale) {
     expand(get('stts'), (s, at) => { s.pts = dts; s.duration = u32(at); dts += s.duration })
     expand(get('ctts'), (s, at) => { s.pts += buf.readInt32BE(at) })
 
-    const first = samples.reduce((m, s) => Math.min(m, s.pts), Infinity)
+    const first = edit ? edit.mediaTime : samples.reduce((m, s) => Math.min(m, s.pts), Infinity)
     for (const s of samples) {
         s.time = (s.pts - first) / timescale
         s.length = s.duration / timescale
@@ -107,13 +128,21 @@ function readMp4(buf) {
 
         const mdhd = child(buf, mdia, 'mdhd')
         const timescale = buf.readUInt32BE(mdhd.start + (buf[mdhd.start] === 1 ? 20 : 12))
-        const samples = sampleTable(buf, stbl, timescale)
+        const edit = readEdit(buf, trak, moov)
+        const samples = sampleTable(buf, stbl, timescale, edit)
         if (!samples.length) {
             throw new Error('mp4: no samples in the video track (fragmented MP4 is not supported)')
         }
-        const duration = samples.reduce((d, s) => Math.max(d, s.time + s.length), 0)
+        const end = samples.reduce((d, s) => Math.max(d, s.time + s.length), 0)
+        const duration = edit?.duration ? Math.min(end, edit.duration) : end
+        // Samples outside the edit are still needed for decoding, but never shown.
+        const shown = samples
+            .filter(s => s.time + s.length > 1e-6 && s.time < duration - 1e-6)
+            .sort((a, b) => a.pts - b.pts)
+        if (!shown.length) throw new Error('mp4: the edit list leaves no frames to show')
+        const profile = buf[avcC.start + 1]
 
-        return { width, height, rotation, bt709, fullRange, nalSize, paramSets, samples, duration }
+        return { width, height, rotation, bt709, fullRange, nalSize, paramSets, samples, shown, duration, profile }
     }
     throw new Error('mp4: no video track found')
 }
