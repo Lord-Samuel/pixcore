@@ -83,8 +83,8 @@ class PixCore {
         return this._apply(img => {
             if (!width && !height) return img
             let w = width, h = height
-            if (!h) h = Math.round(img.height * (w / img.width))
-            if (!w) w = Math.round(img.width * (h / img.height))
+            if (!h && w > 0) h = Math.max(1, Math.round(img.height * (w / img.width)))
+            if (!w && h > 0) w = Math.max(1, Math.round(img.width * (h / img.height)))
 
             if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) {
                 throw new Error(
@@ -231,7 +231,7 @@ class PixCore {
     }
 }
 
-/** `options` apply to MP4 input only: { start, duration, fps, maxSize, timeout }. */
+/** MP4 options: { start, duration, fps, maxSize, timeout }. Animated WebP: { maxPixels }. */
 async function read(buffer, options) {
     const decoded = await decode(buffer, options)
     return new PixCore(decoded)
