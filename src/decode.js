@@ -80,7 +80,7 @@ async function decode(buffer, options) {
     const webpDecode = await getWebpDecoder();
 
     if (isAnimatedWebp(buffer)) {
-        const anim = await decodeAnimatedWebp(buffer, webpDecode);
+        const anim = await decodeAnimatedWebp(buffer, webpDecode, options?.maxPixels);
         const first = anim.frames[0];
         return {
             data: first ? first.data : new Uint8Array(anim.width * anim.height * 4),
