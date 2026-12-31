@@ -298,7 +298,8 @@ function normalize({ data, width, height }) {
     return { data: out, width, height };
 }
 
-function tint({ data, width, height }, [r, g, b]) {
+function tint({ data, width, height }, color) {
+    const [r, g, b] = toRgbaArray(color); // [r, g, b], a color string or {r, g, b}
     const out = new Uint8Array(data.length);
     for (let i = 0; i < data.length; i += 4) {
         out[i] = Math.round((data[i] * r) / 255);
@@ -311,6 +312,7 @@ function tint({ data, width, height }, [r, g, b]) {
 
 /** box blur - separable */
 function blur(img, radius = 2) {
+    if (!Number.isFinite(radius)) throw new Error(`blur: radius must be a number, got ${radius}`);
     radius = Math.max(1, Math.round(radius));
     return filtered(img, src => boxBlurPass(boxBlurPass(src, radius, true), radius, false));
 }
@@ -360,6 +362,7 @@ function boxBlurPass({ data, width, height }, radius, isHorizontal) {
 
 /** unsharp-mask sharpen via 3x3 convolution */
 function sharpen(img, amount = 1) {
+    if (!Number.isFinite(amount)) throw new Error(`sharpen: amount must be a number, got ${amount}`);
     const kernel = [
         0, -1 * amount, 0,
         -1 * amount, 4 * amount + 1, -1 * amount,
@@ -436,6 +439,9 @@ function clamp8(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
 
 /** pad canvas with fill color */
 function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right = 0, background = [0, 0, 0, 0] }) {
+    if (![top, bottom, left, right].every(v => Number.isInteger(v) && v >= 0)) {
+        throw new Error('extend: top, bottom, left and right must be whole numbers >= 0');
+    }
     background = toRgbaArray(background);
     const newW = width + left + right;
     const newH = height + top + bottom;
