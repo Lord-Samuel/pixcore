@@ -14,7 +14,15 @@ async function createH264Decoder() {
     const imports = {
         env: { emscripten_notify_memory_growth() {} },
         wasi_snapshot_preview1: {
-            fd_write(fd, iovs, n, written) { view().setUint32(written, 0, true); return 0 },
+            // Discard decoder log messages, but report them as written: claiming
+            // 0 bytes makes libc retry forever on the first warning.
+            fd_write(fd, iovs, n, written) {
+                const v = view()
+                let total = 0
+                for (let i = 0; i < n; i++) total += v.getUint32(iovs + i * 8 + 4, true)
+                v.setUint32(written, total, true)
+                return 0
+            },
             fd_close: () => 0,
             fd_seek: () => 0,
             clock_time_get(id, precision, out) { view().setBigUint64(out, 0n, true); return 0 }
