@@ -81,6 +81,9 @@ class PixCore {
 
     resize(width, height, { fit = 'fill', background } = {}) {
         return this._apply(img => {
+            if (!['fill', 'cover', 'contain'].includes(fit)) {
+                throw new Error(`resize: unknown fit "${fit}" (use 'fill', 'cover' or 'contain')`)
+            }
             if (!width && !height) return img
             let w = width, h = height
             if (!h && w > 0) h = Math.max(1, Math.round(img.height * (w / img.width)))
@@ -147,7 +150,7 @@ class PixCore {
 
     async composite(layers = []) {
         const overlayImgs = await Promise.all(layers.map(layer =>
-            Buffer.isBuffer(layer.input) ? decode(layer.input) : layer.input
+            ArrayBuffer.isView(layer.input) || layer.input instanceof ArrayBuffer ? decode(layer.input) : layer.input
         ))
         overlayImgs.forEach((overlay, i) => {
             const isValid = overlay &&
