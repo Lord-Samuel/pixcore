@@ -63,7 +63,16 @@ function sniffFormat(buffer) {
     throw new Error('Unsupported format (only PNG/JPEG/WebP images and H.264 MP4 video)');
 }
 
-async function decode(buffer, options) {
+/** Any byte view or ArrayBuffer -> Buffer (no copy); other values are left alone. */
+function asBuffer(input) {
+    if (Buffer.isBuffer(input)) return input;
+    if (ArrayBuffer.isView(input)) return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    return input instanceof ArrayBuffer ? Buffer.from(input) : input;
+}
+
+async function decode(input, options) {
+    const buffer = asBuffer(input);
+    if (!Buffer.isBuffer(buffer)) throw new Error('read: input must be a Buffer, Uint8Array or ArrayBuffer');
     const format = sniffFormat(buffer);
     const originalSize = buffer.length;
     if (format === 'mp4') return decodeVideo(buffer, options);
