@@ -118,9 +118,15 @@ function wrapFrameAsStaticWebp(subChunks, width, height) {
  * `webpDecode` is the raw static-WebP decoder function
  * (Buffer -> { data: Uint8Array, width, height }).
  */
-async function decodeAnimatedWebp(input, webpDecode) {
+async function decodeAnimatedWebp(input, webpDecode, maxPixels = 100e6) {
     const { width, height, loop, background, frames: rawFrames } = parseAnimatedWebp(input)
     if (!rawFrames.length) return { width, height, loop, background, frames: [] }
+
+    // A tiny file can declare a huge canvas; refuse before allocating it.
+    const total = width * height * rawFrames.length
+    if (total > maxPixels) {
+        throw new Error(`webp: ${rawFrames.length} frames of ${width}x${height} exceed the ${maxPixels} pixel limit (raise "maxPixels")`)
+    }
 
     // Like libwebp, start from and dispose to transparent. The ANIM background
     // color is only a hint and would give stickers a solid backdrop.
