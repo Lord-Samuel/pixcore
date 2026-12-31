@@ -1,24 +1,29 @@
 import { Worker } from 'worker_threads'
 import { parseMp4 } from './mp4.js'
 import { createH264Decoder } from './h264.js'
+import { createH265Decoder } from './h265.js'
 import { rotate90, resizeSmooth } from './ops.js'
 
 const START_CODE = Buffer.from([0, 0, 0, 1])
 
-/** MP4 length-prefixed NAL units -> Annex B, with SPS/PPS ahead of IDR frames. */
-function accessUnit(buf, video, sample) {
+/** MP4 length-prefixed NAL units -> Annex B, with parameter sets ahead of key frames. */
+function accessUnit(buf, video, sample, withParams = false) {
     if (!(sample.offset + sample.size <= buf.length)) throw new Error('mp4: file is truncated or damaged')
     const parts = []
-    let idr = false
+    let idr = false, keyed = false
     for (let off = sample.offset, end = off + sample.size; off + video.nalSize <= end;) {
         const len = buf.readUIntBE(off, video.nalSize)
         off += video.nalSize
         const nal = buf.subarray(off, Math.min(off + len, end))
-        if ((nal[0] & 0x1f) === 5) idr = true
+        if (video.codec === 'hevc') {
+            const type = (nal[0] >> 1) & 0x3f
+            if (type === 19 || type === 20) idr = true // safe place to start
+            if (type >= 16 && type <= 21) keyed = true
+        } else if ((nal[0] & 0x1f) === 5) idr = keyed = true
         parts.push(START_CODE, nal)
         off += len
     }
-    if (idr) parts.unshift(...video.paramSets.flatMap(p => [START_CODE, p]))
+    if (keyed || withParams) parts.unshift(...video.paramSets.flatMap(p => [START_CODE, p]))
     return { data: Buffer.concat(parts), idr }
 }
 
@@ -81,20 +86,27 @@ async function decodeSamples(buf, video, wanted, maxSize) {
         if (samples[i].time <= earliest && accessUnit(buf, video, samples[i]).idr) start = i
     }
 
-    // The decoder emits in display order, so the n-th output is the n-th by time.
-    const order = samples.slice(start).sort((a, b) => a.pts - b.pts)
-    const decoder = await createH264Decoder()
+    const hevc = video.codec === 'hevc'
+    if (hevc && video.bitDepth > 8) {
+        throw new Error(`video: ${video.bitDepth}-bit HEVC (often HDR) is not supported (only 8-bit)`)
+    }
+    const decoder = await (hevc ? createH265Decoder() : createH264Decoder())
     const found = new Map()
-    let n = 0
-    const collect = frame => {
-        if (!frame) return false
-        const sample = order[n++]
+    const keep = (sample, frame) => {
         if (wanted.has(sample)) found.set(sample, finish(frame, video, maxSize))
-        return true
+    }
+    // OpenH264 emits in display order, so its n-th output is the n-th by time.
+    // libde265 returns each frame with the pts it was pushed with: the sample index.
+    const order = hevc ? null : samples.slice(start).sort((a, b) => a.pts - b.pts)
+    let n = 0
+    const collect = output => {
+        if (hevc) output.forEach(frame => keep(samples[frame.pts], frame))
+        else if (output) keep(order[n++], output)
+        return hevc ? output.length > 0 : !!output
     }
 
     for (let i = start; i < samples.length && found.size < wanted.size; i++) {
-        collect(decoder.push(accessUnit(buf, video, samples[i]).data))
+        collect(decoder.push(accessUnit(buf, video, samples[i], i === start).data, i))
     }
     while (found.size < wanted.size && collect(decoder.flush()));
 
@@ -112,7 +124,7 @@ function videoInfo(input) {
     const turned = video.rotation % 180 !== 0
     return {
         format: 'mp4',
-        codec: 'h264',
+        codec: video.codec,
         width: turned ? video.height : video.width,
         height: turned ? video.width : video.height,
         rotation: video.rotation,
@@ -122,8 +134,13 @@ function videoInfo(input) {
     }
 }
 
+function checkMaxSize(maxSize) {
+    if (maxSize && !(maxSize >= 1)) throw new Error(`video: "maxSize" must be at least 1 (or 0 for full size), got ${maxSize}`)
+}
+
 /** The single frame on screen at `at` seconds. */
 async function frameInThread(input, { at = 0, maxSize } = {}) {
+    checkMaxSize(maxSize)
     const buf = Buffer.from(input)
     const video = parseMp4(buf)
     if (!(at >= 0)) throw new Error(`video: "at" must be a time in seconds >= 0, got ${at}`)
@@ -135,6 +152,7 @@ async function frameInThread(input, { at = 0, maxSize } = {}) {
 
 /** Sampled frames of a clip, in the same shape as a decoded animated WebP. */
 async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize = 512 } = {}) {
+    checkMaxSize(maxSize)
     const buf = Buffer.from(input)
     const video = parseMp4(buf)
     if (!(fps > 0) || !(duration > 0) || !(start >= 0)) throw new Error('video: start, duration and fps must be positive numbers')
@@ -171,7 +189,8 @@ async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize
  * Decode in a worker thread. The WASM decoder can loop forever on a corrupt
  * stream, and only terminating its thread can stop it.
  */
-function inWorker(task, input, { timeout = 30000, ...options } = {}) {
+function inWorker(task, input, opts) {
+    const { timeout = 30000, ...options } = opts || {}
     if (!(timeout > 0)) return Promise.reject(new Error(`video: "timeout" must be a positive number of ms, got ${timeout}`))
     return new Promise((resolve, reject) => {
         const worker = new Worker(new URL('./video-worker.js', import.meta.url), {
