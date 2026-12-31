@@ -554,6 +554,9 @@ class Canvas {
 }
 
 function createCanvas(width, height, opts = {}) {
+    if (![width, height].every(v => Number.isInteger(v) && v > 0)) {
+        throw new Error(`createCanvas: width and height must be positive integers, got ${width}x${height}`)
+    }
     return new Canvas(width, height, opts)
 }
 
