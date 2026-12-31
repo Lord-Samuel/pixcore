@@ -138,6 +138,7 @@ async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize
     const buf = Buffer.from(input)
     const video = parseMp4(buf)
     if (!(fps > 0) || !(duration > 0) || !(start >= 0)) throw new Error('video: start, duration and fps must be positive numbers')
+    if (fps > 120) throw new Error(`video: fps can be at most 120, got ${fps}`)
     if (start >= video.duration) throw new Error(`video: start ${start}s is past the end (${video.duration.toFixed(2)}s)`)
 
     const { shown } = video
