@@ -4,7 +4,7 @@
 [![license](https://img.shields.io/npm/l/pixcore.svg)](https://github.com/Lord-Samuel/Pixcore/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/pixcore.svg)](https://www.npmjs.com/package/pixcore)
 
-A fast, chainable image processing and canvas library for Node.js — decode, transform, draw, and encode, with first-class support for WhatsApp-style stickers (including animated ones) and color emoji text rendering.
+A fast, chainable image processing and canvas library for Node.js — decode, transform, draw, and encode, with MP4 frame extraction and video-to-WebP, first-class support for WhatsApp-style stickers (including animated ones) and color emoji text rendering.
 
 No native compilation step. No prebuilt binaries to fetch per-platform. Just JavaScript and WebAssembly.
 
@@ -22,7 +22,8 @@ const sticker = await (await pix.read(imageBuffer))
 
 ## Why pixcore
 
-- **Zero native dependencies.** Decoding/encoding runs on pure JS (`pngjs`, `jpeg-js`) and WebAssembly (`@jsquash/webp`) — no `node-gyp`, no platform-specific prebuilt binaries. Install and go, including on serverless/edge runtimes where that matters most.
+- **Zero native dependencies.** Decoding/encoding runs on pure JS (`pngjs`, `jpeg-js`) and WebAssembly (`@jsquash/webp`, plus bundled H.264 and HEVC decoders for MP4) — no `node-gyp`, no platform-specific prebuilt binaries. Install and go, including on serverless/edge runtimes where that matters most.
+- **Video without ffmpeg.** Read H.264 or HEVC MP4/MOV, grab any frame, or turn a clip into an animated WebP.
 - **A real canvas API.** Shapes, gradients, strokes, and text — including color emoji — with no dependency on `node-canvas`/Cairo.
 - **Sticker-aware, animated included.** Purpose-built WebP EXIF metadata writing for WhatsApp sticker packs (pack ID, name, publisher, emoji tags, and more), plus full animated WebP decode/transform/encode — not bolted on as an afterthought.
 - **Chainable, promise-based API** in the shape you'd expect if you've used `sharp`.
@@ -54,11 +55,11 @@ const thumbnail = await (await pix.read(buffer))
 await fs.writeFile('./thumbnail.png', thumbnail)
 ```
 
-Reading auto-detects PNG, JPEG, WebP, or animated WebP from the buffer's contents — no need to specify the source format.
+Reading auto-detects PNG, JPEG, WebP, animated WebP, or MP4 from the buffer's contents — no need to specify the source format.
 
 ## MP4 video (decode only)
 
-No ffmpeg and no native build: H.264 is decoded by a bundled OpenH264 WebAssembly module.
+No ffmpeg and no native build: H.264 and HEVC are decoded by bundled WebAssembly modules (OpenH264 and libde265).
 
 ```js
 import * as pix from 'pixcore'
@@ -66,7 +67,7 @@ import { readFileSync } from 'fs'
 
 const mp4 = readFileSync('clip.mp4')
 
-pix.videoInfo(mp4) // { width, height, duration, fps, frames, rotation, ... }
+pix.videoInfo(mp4) // { format, codec, width, height, rotation, duration, frames, fps }
 
 // one frame (seconds)
 const jpg = await (await pix.extractFrame(mp4, { at: 2.5 })).jpeg().toBuffer()
@@ -76,17 +77,30 @@ const clip = await pix.read(mp4, { start: 0, duration: 6, fps: 10, maxSize: 512 
 const webp = await clip.webp({ quality: 70 }).toBuffer()
 ```
 
-`read()` defaults: the first 10 seconds, 10 fps, longest side 512px. All frames are held in memory, so raise these with care on a phone. `extractFrame()` keeps full resolution unless `maxSize` is given.
+| Option | Applies to | Default | Meaning |
+|---|---|---|---|
+| `at` | `extractFrame` | `0` | Time in seconds |
+| `start` | `read` | `0` | Where the clip begins, in seconds |
+| `duration` | `read` | `10` | Seconds to take |
+| `fps` | `read` | `10` | Frames sampled per second (max 120) |
+| `maxSize` | both | `512` for `read`, full size for `extractFrame` | Longest side in pixels |
+| `timeout` | both | `30000` | Decoding time limit in ms |
+
+All selected frames are held in memory, so keep clips short on a phone.
 
 Decoding runs in a worker thread, so it doesn't block your event loop. It gives up after 30 seconds (change with `{ timeout: ms }` on `read()` or `extractFrame()`), which also stops corrupt files that would otherwise hang the decoder. Trimmed clips follow the MP4 edit list.
 
-Supported: H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: HEVC/H.265, VP9, AV1, fragmented MP4, audio, MP4 encoding. H.264 is patent-encumbered; check licensing before commercial distribution.
+Supported: HEVC (`hvc1`/`hev1`, 8-bit 4:2:0), fragmented MP4, and H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: 10-bit/HDR, VP9, AV1, audio, MP4 encoding. H.264 and HEVC are patent-encumbered; check licensing before commercial distribution.
 
 ## API
 
-### `pix.read(buffer)`
+### `pix.read(input, options?)`
 
-Decodes a PNG/JPEG/WebP (static or animated) buffer and returns a `PixCore` instance for chaining. Async.
+Decodes a PNG, JPEG, WebP (static or animated) or MP4 `Buffer`, `Uint8Array` or `ArrayBuffer` and returns a `PixCore` instance for chaining. Async. `options` apply to MP4 only.
+
+### `pix.extractFrame(input, options?)` / `pix.videoInfo(input)`
+
+MP4 helpers, see [MP4 video](#mp4-video-decode-only).
 
 ### Transform methods
 
@@ -106,7 +120,7 @@ If the source is an **animated** image, every transform below applies across all
 | `grayscale()` / `greyscale()` | Desaturate. |
 | `negate()` | Invert colors. |
 | `normalize()` / `normalise()` | Stretch contrast to the full 0–255 range. |
-| `tint([r, g, b])` | Multiply toward a color. |
+| `tint([r, g, b])` | Multiply toward a color. Also accepts a color string. |
 | `blur(radius)` | Box blur. |
 | `sharpen(amount)` | Unsharp-style convolution sharpen. |
 | `ensureAlpha()` / `removeAlpha()` | Add/flatten the alpha channel. |
@@ -302,7 +316,18 @@ Or wrap the canvas as its own `PixCore` instance first (via `pix.fromCanvas(canv
 | JPEG | ✓ | ✓ |
 | WebP (static) | ✓ | ✓ (+ sticker EXIF) |
 | WebP (animated) | ✓ | ✓ (+ sticker EXIF) |
+| MP4/MOV (H.264, HEVC) | ✓ | ✗ |
 
 ## License
 
-MIT
+pixcore is MIT. Bundled third-party components keep their own licenses:
+
+| Component | License | Location |
+|---|---|---|
+| OpenH264 decoder (Cisco) | BSD-2-Clause | `src/vendor/openh264/` |
+| libde265 HEVC decoder | LGPL-3.0 | `src/vendor/libde265/` |
+| Noto Color Emoji (subset) | SIL Open Font License | `src/font/` |
+
+The decoder folders include the license text and where each build came from.
+
+H.264 and HEVC are covered by patents, and these builds don't come with a patent license. Check your obligations before commercial use.
