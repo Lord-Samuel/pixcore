@@ -1,6 +1,6 @@
 {
   "name": "pixcore",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "type": "module",
   "description": "Lightweight, fast, zero-dependency image processing + canvas library for Node.js",
   "keywords": [
@@ -47,7 +47,7 @@
     "@resvg/resvg-wasm": "^2.6.0"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=18.0.0"
   },
   "files": [
     "index.js",
