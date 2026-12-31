@@ -78,6 +78,8 @@ const webp = await clip.webp({ quality: 70 }).toBuffer()
 
 `read()` defaults: the first 10 seconds, 10 fps, longest side 512px. All frames are held in memory, so raise these with care on a phone. `extractFrame()` keeps full resolution unless `maxSize` is given.
 
+Decoding runs in a worker thread, so it doesn't block your event loop. It gives up after 30 seconds (change with `{ timeout: ms }` on `read()` or `extractFrame()`), which also stops corrupt files that would otherwise hang the decoder. Trimmed clips follow the MP4 edit list.
+
 Supported: H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: HEVC/H.265, VP9, AV1, fragmented MP4, audio, MP4 encoding. H.264 is patent-encumbered; check licensing before commercial distribution.
 
 ## API
