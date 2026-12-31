@@ -1,3 +1,4 @@
+import { Worker } from 'worker_threads'
 import { parseMp4 } from './mp4.js'
 import { createH264Decoder } from './h264.js'
 import { rotate90, resizeSmooth } from './ops.js'
@@ -97,11 +98,14 @@ async function decodeSamples(buf, video, wanted, maxSize) {
     }
     while (found.size < wanted.size && collect(decoder.flush()));
 
-    if (found.size < wanted.size) throw new Error('video: could not decode the requested frames (corrupt or unsupported stream)')
+    if (found.size < wanted.size) {
+        const kind = { 110: '10-bit', 122: '4:2:2', 244: '4:4:4' }[video.profile]
+        throw new Error(kind
+            ? `video: ${kind} H.264 is not supported (only 8-bit 4:2:0)`
+            : 'video: could not decode the requested frames (corrupt or unsupported stream)')
+    }
     return found
 }
-
-const byTime = video => [...video.samples].sort((a, b) => a.pts - b.pts)
 
 function videoInfo(input) {
     const video = parseMp4(Buffer.from(input))
@@ -113,30 +117,30 @@ function videoInfo(input) {
         height: turned ? video.width : video.height,
         rotation: video.rotation,
         duration: video.duration,
-        frames: video.samples.length,
-        fps: video.samples.length / video.duration
+        frames: video.shown.length,
+        fps: video.shown.length / video.duration
     }
 }
 
 /** The single frame on screen at `at` seconds. */
-async function decodeVideoFrame(input, { at = 0, maxSize } = {}) {
+async function frameInThread(input, { at = 0, maxSize } = {}) {
     const buf = Buffer.from(input)
     const video = parseMp4(buf)
     if (!(at >= 0)) throw new Error(`video: "at" must be a time in seconds >= 0, got ${at}`)
-    const shown = byTime(video)
+    const { shown } = video
     const sample = shown[indexAt(shown, at)]
     const img = (await decodeSamples(buf, video, new Set([sample]), maxSize)).get(sample)
     return { ...img, format: 'mp4', originalSize: buf.length }
 }
 
 /** Sampled frames of a clip, in the same shape as a decoded animated WebP. */
-async function decodeVideo(input, { start = 0, duration = 10, fps = 10, maxSize = 512 } = {}) {
+async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize = 512 } = {}) {
     const buf = Buffer.from(input)
     const video = parseMp4(buf)
     if (!(fps > 0) || !(duration > 0) || !(start >= 0)) throw new Error('video: start, duration and fps must be positive numbers')
     if (start >= video.duration) throw new Error(`video: start ${start}s is past the end (${video.duration.toFixed(2)}s)`)
 
-    const shown = byTime(video)
+    const { shown } = video
     const length = Math.min(duration, video.duration - start)
     const count = Math.max(1, Math.ceil(length * fps - 1e-6))
     const picks = [] // { sample, duration in ms }, repeats merged
@@ -162,4 +166,33 @@ async function decodeVideo(input, { start = 0, duration = 10, fps = 10, maxSize 
     }
 }
 
-export { videoInfo, decodeVideoFrame, decodeVideo }
+/**
+ * Decode in a worker thread. The WASM decoder can loop forever on a corrupt
+ * stream, and only terminating its thread can stop it.
+ */
+function inWorker(task, input, { timeout = 30000, ...options } = {}) {
+    if (!(timeout > 0)) return Promise.reject(new Error(`video: "timeout" must be a positive number of ms, got ${timeout}`))
+    return new Promise((resolve, reject) => {
+        const worker = new Worker(new URL('./video-worker.js', import.meta.url), {
+            workerData: { task, input: new Uint8Array(input), options },
+            execArgv: []
+        })
+        const finishWith = (fn, value) => {
+            clearTimeout(timer)
+            worker.terminate()
+            fn(value)
+        }
+        const timer = setTimeout(() => finishWith(reject,
+            new Error(`video: decoding timed out after ${timeout}ms (corrupt file, or raise "timeout")`)),
+            Math.min(timeout, 2147483647))
+        worker.once('message', ({ image, error }) =>
+            error ? finishWith(reject, new Error(error)) : finishWith(resolve, image))
+        worker.once('error', error => finishWith(reject, error))
+        worker.once('exit', code => finishWith(reject, new Error(`video: decoder thread exited (code ${code})`)))
+    })
+}
+
+const decodeVideoFrame = (input, options) => inWorker('frame', input, options)
+const decodeVideo = (input, options) => inWorker('clip', input, options)
+
+export { videoInfo, decodeVideoFrame, decodeVideo, frameInThread, clipInThread }
