@@ -231,13 +231,13 @@ class PixCore {
     }
 }
 
-/** `options` apply to MP4 input only: { start, duration, fps, maxSize }. */
+/** `options` apply to MP4 input only: { start, duration, fps, maxSize, timeout }. */
 async function read(buffer, options) {
     const decoded = await decode(buffer, options)
     return new PixCore(decoded)
 }
 
-/** One video frame as a still: { at: seconds, maxSize }. */
+/** One video frame as a still: { at: seconds, maxSize, timeout }. */
 async function extractFrame(buffer, options) {
     return new PixCore(await decodeVideoFrame(buffer, options))
 }
