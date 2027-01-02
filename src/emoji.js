@@ -4,10 +4,7 @@ function u16(buf, o) { return buf.readUInt16BE(o) }
 function i16(buf, o) { return buf.readInt16BE(o) }
 function u32(buf, o) { return buf.readUInt32BE(o) }
 
-/** Parse a cmap table, returning a codepoint -> glyphIndex lookup function.
- *  Prefers a format-12 subtable (segmented coverage, supports the full
- *  Unicode range including astral-plane emoji); falls back to format 4
- *  (BMP-only) if that's all the font provides. */
+/** Returns a codepoint -> glyph id lookup. Prefers format 12 (has emoji), falls back to 4. */
 function parseCmapLookup(buf, cmapOffset) {
     const numSubtables = u16(buf, cmapOffset + 2)
     let format12Offset = null
@@ -24,9 +21,7 @@ function parseCmapLookup(buf, cmapOffset) {
         const subOff = format12Offset
         const numGroups = u32(buf, subOff + 12)
         return (codepoint) => {
-            // Groups are sorted by startCharCode in a well-formed font; linear
-            // scan is fine here since emoji lookups are not a hot path (a
-            // handful of characters per text() call, not per-pixel work).
+            // linear scan is fine, this only runs a few times per text() call
             for (let i = 0; i < numGroups; i++) {
                 const rec = subOff + 16 + i * 12
                 const start = u32(buf, rec)
@@ -49,7 +44,7 @@ function parseCmapLookup(buf, cmapOffset) {
         const idDeltaOff = startCodesOff + segCountX2
         const idRangeOff = idDeltaOff + segCountX2
         return (codepoint) => {
-            if (codepoint > 0xFFFF) return 0 // format 4 can't represent astral codepoints
+            if (codepoint > 0xFFFF) return 0 // format 4 is BMP only
             for (let s = 0; s < segCount; s++) {
                 const endCode = u16(buf, endCodesOff + s * 2)
                 if (codepoint <= endCode) {
@@ -70,7 +65,7 @@ function parseCmapLookup(buf, cmapOffset) {
     return () => 0
 }
 
-/** Glyph ids listed by an OpenType Coverage table, in coverage order. */
+/** Glyph ids in an OpenType Coverage table. */
 function parseCoverage(buf, off) {
     const format = u16(buf, off)
     const count = u16(buf, off + 2)
@@ -86,9 +81,8 @@ function parseCoverage(buf, off) {
 }
 
 /**
- * Collect every ligature substitution in GSUB (lookup type 4, or type 7
- * wrapping it): first glyph id -> [{ rest: [glyph ids], glyph }], longest first.
- * Emoji fonts build flags and other multi-codepoint emoji this way.
+ * Reads the GSUB ligatures (type 4, or 4 wrapped in type 7), which is how emoji
+ * fonts build flags and the like. first glyph -> [{ rest, glyph }], longest first.
  */
 function parseLigatures(buf, gsubOff) {
     const ligatures = new Map()
@@ -119,12 +113,7 @@ function parseLigatures(buf, gsubOff) {
     return ligatures
 }
 
-/**
- * Parse a color bitmap emoji font (CBDT/CBLC tables — e.g. Noto Color Emoji).
- * These fonts have no vector outlines; every glyph is an embedded PNG image.
- * Returns { getGlyphImage(codepoint) } which resolves a Unicode codepoint to
- * { pngBuffer, width, height, bearingX, bearingY, advance } or null.
- */
+/** Loads a CBDT/CBLC emoji font, where every glyph is an embedded PNG. */
 function parseColorBitmapFont(buf) {
     const numTables = u16(buf, 4)
     const tables = {}
@@ -175,10 +164,7 @@ function parseColorBitmapFont(buf) {
 
     const getGlyphImage = codepoint => getGlyphById(codepointToGlyphIndex(codepoint))
 
-    /**
-     * Longest multi-codepoint emoji (flag, keycap...) starting at chars[start].
-     * Returns { glyph, length } (length in chars consumed) or null.
-     */
+    /** Longest emoji sequence starting at chars[start]: { glyph, length } or null. */
     function matchSequence(chars, start) {
         const gidAt = i => codepointToGlyphIndex(chars[i].codePointAt(0))
         for (const { rest, glyph } of ligatures.get(gidAt(start)) || []) {
@@ -216,7 +202,6 @@ function parseColorBitmapFont(buf) {
             glyphOffset = cbdtOff + imageDataOffset + off0
             glyphLength = off1 - off0
         } else if (indexFormat === 2) {
-            // All glyphs in this range have the same fixed length.
             const imageSize = u32(buf, location.subTableOff + 8)
             const localIdx = gid - location.first
             glyphOffset = cbdtOff + imageDataOffset + localIdx * imageSize
@@ -225,10 +210,10 @@ function parseColorBitmapFont(buf) {
             throw new Error(`emojiFont: unsupported CBLC indexFormat ${indexFormat} (only 1 and 2 are implemented)`)
         }
 
-        if (glyphLength <= 0) return null // e.g. space or other glyph with no bitmap
+        if (glyphLength <= 0) return null
 
         if (imageFormat === 17) {
-            // SmallGlyphMetrics (5 bytes) + uint32 dataLen + PNG data
+            // small metrics (5 bytes), data length, PNG
             const height = buf.readUInt8(glyphOffset)
             const width = buf.readUInt8(glyphOffset + 1)
             const bearingX = buf.readInt8(glyphOffset + 2)
@@ -239,13 +224,12 @@ function parseColorBitmapFont(buf) {
             return { pngBuffer, width, height, bearingX, bearingY, advance, ppemX: location.ppemX, ppemY: location.ppemY }
         }
         if (imageFormat === 19) {
-            // BigGlyphMetrics (8 bytes) + uint32 dataLen + PNG data
+            // big metrics (8 bytes), data length, PNG
             const height = buf.readUInt8(glyphOffset)
             const width = buf.readUInt8(glyphOffset + 1)
             const bearingX = buf.readInt8(glyphOffset + 2)
             const bearingY = buf.readInt8(glyphOffset + 3)
             const advance = buf.readUInt8(glyphOffset + 4)
-            // bytes 5-7: vertical bearing/advance, unused here
             const dataLen = u32(buf, glyphOffset + 8)
             const pngBuffer = buf.subarray(glyphOffset + 12, glyphOffset + 12 + dataLen)
             return { pngBuffer, width, height, bearingX, bearingY, advance, ppemX: location.ppemX, ppemY: location.ppemY }
