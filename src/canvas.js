@@ -6,15 +6,11 @@ import { commandsToContours, fillContours } from './raster.js'
 import { loadColorBitmapFont } from './emoji.js'
 import { composite, resizeSmooth } from './ops.js'
 
-// Bundled color emoji font (CBDT/CBLC format), used as the default emojiFont
-// so canvas.text() renders emoji out of the box with no setup required.
+// bundled CBDT emoji font, so emoji work without any setup
 const BUNDLED_EMOJI_FONT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'font', 'NotoColorEmoji-Ed.ttf')
 
-// Decoded+scaled emoji bitmaps are cached by (font path, codepoint, size):
-// decoding the embedded PNG and resizing it is the expensive part of drawing
-// an emoji glyph, and the same emoji at the same text size is commonly
-// reused many times. Safe to share the cached image across draws since
-// ops.composite() only ever reads its overlay argument, never mutates it.
+// Decoding and resizing emoji PNGs is slow, so cache them by font, codepoint
+// and size. Sharing is safe: composite() never writes to the overlay.
 const emojiBitmapCache = new WeakMap()
 
 let opentypeMod = null
@@ -45,7 +41,7 @@ async function loadFont(path) {
     return font
 }
 
-/** Build a rounded-rect (or plain rect, radius=0) as path commands. */
+/** Rect path, rounded if radius > 0. */
 function rectCommands(x, y, width, height, radius) {
     const r = Math.min(radius, width / 2, height / 2)
     if (r <= 0) {
@@ -72,7 +68,7 @@ function rectCommands(x, y, width, height, radius) {
     ]
 }
 
-/** Build an ellipse (circle when rx===ry) as path commands, centered at (cx,cy). */
+/** Ellipse path centred at (cx, cy). */
 function ellipseCommands(cx, cy, rx, ry) {
     const kx = rx * 0.5523, ky = ry * 0.5523
     return [
@@ -85,7 +81,6 @@ function ellipseCommands(cx, cy, rx, ry) {
     ]
 }
 
-/** Normalize/sort gradient stops, parsing each color and clamping offsets to [0,1]. */
 function normalizeStops(stops) {
     const parsed = stops
         .map(s => ({ ...parseColor(s.color), offset: Math.max(0, Math.min(1, s.offset)) }))
@@ -115,7 +110,6 @@ function sampleGradientAt(t, stops) {
     return stops[stops.length - 1]
 }
 
-/** Precompute a fixed-resolution color ramp from gradient stops, once per fill. */
 function buildGradientRamp(stops, steps = 256) {
     const ramp = new Array(steps + 1)
     for (let i = 0; i <= steps; i++) ramp[i] = sampleGradientAt(i / steps, stops)
@@ -127,11 +121,7 @@ function sampleRamp(ramp, t) {
     return ramp[Math.round(clamped * (ramp.length - 1))]
 }
 
-/**
- * Build a (x,y) => {r,g,b,a} sampler function from a gradient descriptor.
- * canvasWidth/canvasHeight are only used as fallback defaults for `to` when
- * the caller doesn't specify one explicitly (matches whole-canvas gradient()).
- */
+/** Returns (x, y) => color for a gradient. Canvas size is only used to default `to`. */
 function makeGradientSampler({ type = 'linear', from = { x: 0, y: 0 }, to, stops = [] }, canvasWidth, canvasHeight) {
     const ramp = buildGradientRamp(normalizeStops(stops))
 
@@ -163,8 +153,8 @@ function signedArea(ring) {
 }
 
 /**
- * Outline of a line of the given width along every contour segment, with round
- * joins and caps. All pieces wind the same way, so a nonzero fill unions them.
+ * Turns contours into a stroke outline with round joins and caps. Every piece
+ * winds the same way so the nonzero fill merges the overlaps.
  */
 function strokeContours(contours, width) {
     const r = width / 2
@@ -217,11 +207,7 @@ class Canvas {
         }
     }
 
-    /**
-     * fill: either a CSS-style color string/object, OR a gradient descriptor
-     * { type: 'linear'|'radial', from, to, stops } to clip a gradient to
-     * this shape's contours.
-     */
+    // fill: a color, or a gradient { type: 'linear' | 'radial', from, to, stops }
     _fillContours(contours, fillInput) {
         if (isGradientDescriptor(fillInput)) {
             const sampler = makeGradientSampler(fillInput, this.width, this.height)
@@ -232,18 +218,18 @@ class Canvas {
         }
     }
 
-    /** Fill plus a stroke that sits entirely outside the shape. */
+    /** Fill with the stroke entirely outside the shape. */
     _outlineShape(inner, outer, fill, stroke) {
         if (stroke) {
-            // Under an opaque fill, paint the whole outer shape (no seam).
-            // Otherwise cut the inner shape out so only a ring is painted.
+            // With an opaque fill just paint the outer shape underneath (no seam).
+            // Otherwise cut out the inside so only the ring gets painted.
             const ring = isOpaque(fill) ? outer : [...outer, ...inner.map(c => [...c].reverse())]
             this._fillContours(ring, stroke)
         }
         if (fill) this._fillContours(inner, fill)
     }
 
-    /** Fill plus a stroke centered on the path (painted under the fill). */
+    /** Fill with the stroke centred on the path, painted underneath. */
     _strokeAndFill(contours, fill, stroke, strokeWidth) {
         if (stroke && strokeWidth > 0) this._fillContours(strokeContours(contours, strokeWidth), stroke)
         if (fill) this._fillContours(contours, fill)
@@ -269,23 +255,13 @@ class Canvas {
 
     /**
      * text(str, { x, y, size, color, font, align, strokeColor, strokeWidth, emojiFont, colorFont })
-     * x,y is the baseline origin (left edge for align:'left', the default).
-     * font: path to a .ttf/.otf file. Requires the optional "opentype.js" package.
      *
-     * Two different color-emoji font formats exist and need different handling:
-     *   colorFont: a COLR/CPAL font (e.g. the Noto Color Emoji build from
-     *     Google Fonts) — layered vector glyphs with palette colors. Rendered
-     *     directly via opentype.js's native getPaths()/charToGlyph() support,
-     *     no raster step involved. No default; pass this if you have one.
-     *   emojiFont: a CBDT/CBLC bitmap font (e.g. the classic Android Noto
-     *     Color Emoji build) — every glyph is an embedded PNG, decoded and
-     *     composited as an image. Defaults to a bundled copy of this format,
-     *     so emoji render out of the box even with no options at all.
-     * Regular text fonts have no emoji glyphs in either format — without one
-     * of the above resolving a given emoji, it's skipped (with a
-     * console.warn) rather than silently producing nothing unexplained.
-     * colorFont is tried first; emojiFont is the fallback for characters it
-     * doesn't cover.
+     * x, y is the baseline origin. font is a .ttf/.otf path (needs opentype.js).
+     *
+     * Emoji come from one of two font formats:
+     *   colorFont - COLR/CPAL vector font, tried first. No default.
+     *   emojiFont - CBDT/CBLC bitmap font. Defaults to the bundled one.
+     * An emoji neither font covers is skipped with a console.warn.
      */
     async text(str, { x, y, size = 24, color = '#000000', font, align = 'left', strokeColor, strokeWidth = 0, emojiFont = BUNDLED_EMOJI_FONT, colorFont } = {}) {
         if (!font) throw new Error('canvas.text() requires a font file path via { font }')
@@ -319,20 +295,17 @@ class Canvas {
         const colorFontObj = colorFont ? await loadFont(colorFont) : null
         const bitmapFont = emojiFont ? loadColorBitmapFont(emojiFont) : null
 
-        // Digits, '#' and '*' are in emoji fonts only as keycap bases, so on
-        // their own they stay normal text. Full keycap sequences and flags
-        // are matched as ligatures first.
+        // Digits, # and * only exist in emoji fonts as keycap bases, so on their own
+        // they're drawn as normal text.
         const KEYCAP_BASES = new Set([0x23, 0x2A, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
 
-        // Partition into runs: consecutive plain codepoints are batched into
-        // one run (preserves kerning/shaping within it); each resolved emoji
-        // codepoint (via either color-font format) is its own run.
+        // Split into runs: plain text is batched (keeps kerning), each emoji is its own run.
         const runs = []
         let currentText = ''
-        const chars = Array.from(str) // split by codepoint, keeping surrogate pairs together
+        const chars = Array.from(str)
         for (let i = 0; i < chars.length; i++) {
             const ch = chars[i]
-            // Variation selectors only pick emoji/text style; they have no glyph.
+            // variation selectors have no glyph of their own
             if (ch === '\uFE0F' || ch === '\uFE0E') continue
             const sequence = bitmapFont?.matchSequence(chars, i)
             if (sequence) {
@@ -361,7 +334,6 @@ class Canvas {
         }
         if (currentText) runs.push({ type: 'text', str: currentText })
 
-        // Measure total width across all runs for alignment.
         let totalWidth = 0
         for (const run of runs) {
             if (run.type === 'text') totalWidth += loadedFont.getAdvanceWidth(run.str, size)
@@ -371,7 +343,7 @@ class Canvas {
         return { loadedFont, colorFontObj, runs, totalWidth }
     }
 
-    /** Decode + scale + composite one emoji bitmap glyph; returns its scaled advance width. */
+    /** Draw one bitmap emoji and return its scaled advance width. */
     async _drawEmojiGlyph(glyph, cursorX, y, size) {
         const scale = size / glyph.ppemY
 
@@ -380,7 +352,7 @@ class Canvas {
 
         let resized = sizeCache.get(size)
         if (!resized) {
-            const { decode } = await import('./decode.js') // lazy: keeps canvas.js shape-only usage free of the pngjs/jpeg-js/webp dependency chain
+            const { decode } = await import('./decode.js') // imported lazily so shape-only use doesn't load the image codecs
             const decoded = await decode(Buffer.from(glyph.pngBuffer))
             const scaledW = Math.max(1, Math.round(decoded.width * scale))
             const scaledH = Math.max(1, Math.round(decoded.height * scale))
@@ -442,8 +414,7 @@ class Canvas {
         const segments = Math.max(8, Math.floor(sweep * 16))
         const commands = []
 
-        // Partial arcs get a pie-wedge shape (path through the center), the
-        // usual meaning of a filled arc. A full circle skips the center.
+        // partial arcs fill as a pie wedge, full circles skip the centre point
         if (!isFullCircle) {
             commands.push({ type: 'M', x, y })
             commands.push({ type: 'L', x: x + radius * Math.cos(startAngle), y: y + radius * Math.sin(startAngle) })
