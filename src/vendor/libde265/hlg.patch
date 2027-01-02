@@ -1,0 +1,13 @@
+diff --git a/libde265/vui.cc b/libde265/vui.cc
+index 146b2a2..1ff6090 100644
+--- a/libde265/vui.cc
++++ b/libde265/vui.cc
+@@ -254,7 +254,7 @@ de265_error video_usability_information::read(error_queue* errqueue, bitreader*
+       transfer_characteristics = br->get_bits(8);
+       if (transfer_characteristics == 0 ||
+         transfer_characteristics == 3 ||
+-        transfer_characteristics >= 18) {
++        transfer_characteristics >= 19) {
+         transfer_characteristics = 2;
+       }
+ 
