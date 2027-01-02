@@ -3,12 +3,13 @@ import jpeg from 'jpeg-js'
 import { createRequire } from 'module'
 import { readFile } from 'fs/promises'
 import { isAnimatedWebp, decodeAnimatedWebp } from './animated.js'
+import { isGif, decodeGif } from './gif.js'
 import { isMp4 } from './mp4.js'
 import { decodeVideo } from './video.js'
 import { readJpegOrientation } from './exif.js'
 import { flip, flop, rotate90 } from './ops.js'
 
-// EXIF orientation value -> operations that turn the stored pixels upright.
+// ops needed to turn each EXIF orientation upright
 const ORIENT = {
     2: [flop], 3: [flip, flop], 4: [flip], 5: [rotate90, flop],
     6: [rotate90], 7: [rotate90, flip], 8: [rotate90, rotate90, rotate90]
@@ -59,11 +60,12 @@ function sniffFormat(buffer) {
         buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50) {
         return 'webp';
     }
+    if (isGif(buffer)) return 'gif';
     if (isMp4(buffer)) return 'mp4';
-    throw new Error('Unsupported format (only PNG/JPEG/WebP images and H.264 MP4 video)');
+    throw new Error('Unsupported format (only PNG/JPEG/WebP/GIF images and MP4 video)');
 }
 
-/** Any byte view or ArrayBuffer -> Buffer (no copy); other values are left alone. */
+/** Wraps any byte view / ArrayBuffer in a Buffer without copying. */
 function asBuffer(input) {
     if (Buffer.isBuffer(input)) return input;
     if (ArrayBuffer.isView(input)) return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
@@ -76,6 +78,14 @@ async function decode(input, options) {
     const format = sniffFormat(buffer);
     const originalSize = buffer.length;
     if (format === 'mp4') return decodeVideo(buffer, options);
+    if (format === 'gif') {
+        const { width, height, loop, frames } = decodeGif(buffer, options?.maxPixels);
+        const still = frames.length === 1;
+        return {
+            data: frames[0].data, width, height, format, originalSize,
+            ...(still ? {} : { animated: true, loop, frames })
+        };
+    }
     if (format === 'png') {
         const png = PNG.sync.read(buffer);
         return { data: new Uint8Array(png.data), width: png.width, height: png.height, format, originalSize };
