@@ -12,7 +12,6 @@ const writeU24LE = (buf, off, val) => {
 const hasRiffWebpHeader = (buf) =>
     buf.length >= 12 && str4(buf, 0) === 'RIFF' && str4(buf, 8) === 'WEBP'
 
-
 function isAnimatedWebp(input) {
     const buf = Buffer.isBuffer(input) ? input : Buffer.from(input)
     if (!hasRiffWebpHeader(buf)) return false
@@ -26,7 +25,6 @@ function isAnimatedWebp(input) {
     }
     return false
 }
-
 
 function parseAnimatedWebp(input) {
     const buf = Buffer.isBuffer(input) ? input : Buffer.from(input)
@@ -47,7 +45,7 @@ function parseAnimatedWebp(input) {
             width  = readU24LE(buf, off + 8 + 4) + 1
             height = readU24LE(buf, off + 8 + 7) + 1
         } else if (tag === 'ANIM') {
-            // Background stored as BGRA, loop count is uint16 LE
+            // background is BGRA, loop count is uint16 LE
             background = [buf[off + 10], buf[off + 9], buf[off + 8], buf[off + 11]]
             loop = buf.readUInt16LE(off + 12)
         } else if (tag === 'ANMF') {
@@ -83,9 +81,8 @@ function parseAnimatedWebp(input) {
     return { width, height, loop, background, frames }
 }
 
-/** Wrap an ANMF frame's ALPH/VP8/VP8L sub-chunks as a standalone static WebP. */
+/** Wrap an ANMF frame's image chunks as a standalone WebP so it can be decoded. */
 function wrapFrameAsStaticWebp(subChunks, width, height) {
-    // Detect alpha to set the VP8X flag correctly
     let hasAlpha = false
     let off = 0
     while (off + 8 <= subChunks.length) {
@@ -113,23 +110,19 @@ function wrapFrameAsStaticWebp(subChunks, width, height) {
     return out
 }
 
-/**
- * Decode every frame and composite them into full-canvas RGBA frames.
- * `webpDecode` is the raw static-WebP decoder function
- * (Buffer -> { data: Uint8Array, width, height }).
- */
+/** Decode all frames onto a full-size RGBA canvas. webpDecode decodes a still WebP. */
 async function decodeAnimatedWebp(input, webpDecode, maxPixels = 100e6) {
     const { width, height, loop, background, frames: rawFrames } = parseAnimatedWebp(input)
     if (!rawFrames.length) return { width, height, loop, background, frames: [] }
 
-    // A tiny file can declare a huge canvas; refuse before allocating it.
+    // a tiny file can claim a huge canvas, so check before allocating
     const total = width * height * rawFrames.length
     if (total > maxPixels) {
         throw new Error(`webp: ${rawFrames.length} frames of ${width}x${height} exceed the ${maxPixels} pixel limit (raise "maxPixels")`)
     }
 
-    // Like libwebp, start from and dispose to transparent. The ANIM background
-    // color is only a hint and would give stickers a solid backdrop.
+    // Start from (and dispose to) transparent like libwebp does. The ANIM background
+    // is only a hint; using it gives stickers a solid backdrop.
     const canvas = new Uint8Array(width * height * 4)
 
     const out = []
@@ -205,7 +198,6 @@ async function decodeAnimatedWebp(input, webpDecode, maxPixels = 100e6) {
     return { width, height, loop, background, frames: out }
 }
 
-
 function extractFrameChunks(buf) {
     if (!hasRiffWebpHeader(buf)) throw new Error('extractFrameChunks: not a WebP file')
     let hasAlpha = false
@@ -224,7 +216,6 @@ function extractFrameChunks(buf) {
     return { chunks: Buffer.concat(parts.map(p => Buffer.from(p))), hasAlpha }
 }
 
-
 function buildAnimatedWebpContainer(encodedFrames, { width, height, loop = 0, background = [0, 0, 0, 0] } = {}) {
     if (!encodedFrames.length) throw new Error('buildAnimatedWebpContainer: no frames provided')
 
@@ -239,12 +230,12 @@ function buildAnimatedWebpContainer(encodedFrames, { width, height, loop = 0, ba
         const chunk = Buffer.alloc(8 + payloadLen)
         chunk.write('ANMF', 0, 'ascii')
         chunk.writeUInt32LE(payloadLen, 4)
-        writeU24LE(chunk, 8, 0)                  // frame X (2px units)
-        writeU24LE(chunk, 11, 0)                 // frame Y
-        writeU24LE(chunk, 14, width - 1)         // frame width - 1
-        writeU24LE(chunk, 17, height - 1)        // frame height - 1
+        writeU24LE(chunk, 8, 0)                  // x, y are stored halved
+        writeU24LE(chunk, 11, 0)
+        writeU24LE(chunk, 14, width - 1)
+        writeU24LE(chunk, 17, height - 1)
         writeU24LE(chunk, 20, duration)
-        chunk[23] = 0x02                         // no-blend: each frame is a full canvas and replaces the last
+        chunk[23] = 0x02                         // no blending: each frame is a full canvas and replaces the last
         subChunks.copy(chunk, 24)
         anmfChunks.push(chunk)
     }
@@ -253,18 +244,18 @@ function buildAnimatedWebpContainer(encodedFrames, { width, height, loop = 0, ba
     const anim = Buffer.alloc(14)
     anim.write('ANIM', 0, 'ascii')
     anim.writeUInt32LE(6, 4)
-    anim[8] = b; anim[9] = g; anim[10] = r; anim[11] = a  // stored BGRA
+    anim[8] = b; anim[9] = g; anim[10] = r; anim[11] = a  // BGRA
     anim.writeUInt16LE(loop, 12)
 
     const vp8x = Buffer.alloc(18)
     vp8x.write('VP8X', 0, 'ascii')
     vp8x.writeUInt32LE(10, 4)
-    vp8x[8] = 0x02 | (hasAlpha ? 0x10 : 0x00)     // animation flag (+ alpha flag)
+    vp8x[8] = 0x02 | (hasAlpha ? 0x10 : 0x00)     // animation + alpha flags
     writeU24LE(vp8x, 12, width - 1)
     writeU24LE(vp8x, 15, height - 1)
 
     const bodyLen = vp8x.length + anim.length + anmfChunks.reduce((n, c) => n + c.length, 0)
-    const riffSize = 4 + bodyLen // "WEBP" + all chunks
+    const riffSize = 4 + bodyLen
 
     const out = Buffer.alloc(8 + riffSize)
     out.write('RIFF', 0, 'ascii')
