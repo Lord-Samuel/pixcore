@@ -1,6 +1,6 @@
 {
   "name": "pixcore",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "type": "module",
   "description": "Lightweight, fast, zero-dependency image processing + canvas library for Node.js",
   "keywords": [
@@ -32,6 +32,7 @@
   "license": "MIT",
   "author": "Samuel Rebix",
   "main": "index.js",
+  "types": "index.d.ts",
   "scripts": {
     "test": "node --test",
     "lint": "node --check index.js && node --check src/animated.js && node --check src/canvas.js && node --check src/color.js && node --check src/decode.js && node --check src/emoji.js && node --check src/encode.js && node --check src/exif.js && node --check src/ops.js && node --check src/raster.js && node --check src/gif.js && node --check src/hdr.js && node --check src/mp4.js && node --check src/video.js && node --check src/video-worker.js && node --check src/h264.js && node --check src/h265.js",
@@ -48,6 +49,7 @@
   },
   "files": [
     "index.js",
+    "index.d.ts",
     "src/",
     "README.md",
     "LICENSE"
