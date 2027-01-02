@@ -39,12 +39,7 @@ class PixCore {
         return this._animated
     }
 
-    /**
-     * For an animated source, returns one PixCore instance per frame (each a
-     * full-canvas RGBA still), with `.duration` (ms, WebP's native unit) and
-     * `.loop` attached. Operations like resize/crop can be applied to each
-     * frame independently. Throws if the source isn't animated.
-     */
+    /** Each frame of an animation as its own still PixCore, with .duration (ms) and .loop set. */
     frames() {
         if (!this._animated) throw new Error('frames(): source is not an animated image')
         return this._frames.map(f => {
@@ -59,13 +54,7 @@ class PixCore {
         return ops.computeStats(this._img)
     }
 
-    /**
-     * Runs `fn({data,width,height}) -> {data,width,height}` on the image.
-     * For an animated source, runs it on every frame (preserving each
-     * frame's duration) and keeps _img in sync with frame 0, so
-     * metadata()/frames()/toBuffer() never disagree about the current
-     * state. For a still image, it just replaces _img.
-     */
+    // Run fn on the image, or on every frame if animated. _img tracks frame 0.
     _apply(fn) {
         if (this._animated) {
             this._frames = this._frames.map(f => {
@@ -122,18 +111,15 @@ class PixCore {
             return this._apply(img => ops.trim(img, opts))
         }
 
-        // Every frame must come out the same size afterward (animated WebP
-        // requires it), so find ONE bounding box that covers the union of
-        // non-background content across every frame, then crop every frame
-        // to that same rectangle — rather than trimming each frame to its
-        // own independent (and possibly differently-sized) content box.
+        // Animated WebP frames must all be the same size, so crop every frame to one
+        // box that covers the content of all of them.
         const background = opts.background ? toRgbaArray(opts.background) : Array.from(this._frames[0].data.slice(0, 4))
         const { width, height } = this._frames[0]
         let top = height, bottom = -1, left = width, right = -1
 
         for (const f of this._frames) {
             const box = ops.findContentBounds(f, { ...opts, background })
-            if (!box) continue // this frame is entirely background; contributes nothing
+            if (!box) continue
             top = Math.min(top, box.top)
             bottom = Math.max(bottom, box.bottom)
             left = Math.min(left, box.left)
@@ -141,7 +127,6 @@ class PixCore {
         }
 
         if (bottom < top || right < left) {
-            // every frame was entirely background - nothing to trim
             return this
         }
 
@@ -234,13 +219,13 @@ class PixCore {
     }
 }
 
-/** MP4 options: { start, duration, fps, maxSize, timeout }. Animated WebP: { maxPixels }. */
+/** options: MP4 { start, duration, fps, maxSize, timeout }, animated GIF/WebP { maxPixels } */
 async function read(buffer, options) {
     const decoded = await decode(buffer, options)
     return new PixCore(decoded)
 }
 
-/** One video frame as a still: { at: seconds, maxSize, timeout }. */
+/** One video frame as a still. options: { at (seconds), maxSize, timeout } */
 async function extractFrame(buffer, options) {
     return new PixCore(await decodeVideoFrame(buffer, options))
 }
@@ -250,10 +235,9 @@ function fromCanvas(canvas) {
 }
 
 /**
- * Encode a sequence of frames as an animated WebP buffer. Accepts either
- * PixCore instances (as returned by img.frames(), including their attached
- * .duration) or plain { data, width, height, duration } objects. All frames
- * must be the same size — resize each one first if the source frames differ.
+ * Encode frames as an animated WebP. Takes PixCore instances (e.g. from
+ * img.frames()) or plain { data, width, height, duration } objects, all the
+ * same size.
  *
  *   const img = await pix.read(buffer)
  *   const frames = img.frames().map(f => f.resize(200, 200))
