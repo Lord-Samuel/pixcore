@@ -117,6 +117,8 @@ If the source is an **animated** image, every transform below applies across all
 | `composite(layers)` | Stack images on top. `layers`: `[{ input, left, top }]`, where `input` is a Buffer, a decoded image object, or a canvas (`.toImage()`). Each layer's `input` must itself be a still image — an animated buffer/object throws rather than silently compositing only its first frame. |
 | `rotate(degrees)` | Rotates by any multiple of 90°. |
 | `flip()` / `flop()` | Vertical / horizontal mirror. |
+| `roundCorners(radius)` | Round the corners (default 16px). Save as PNG or WebP to keep transparency. |
+| `circle()` | Centre-crop to a square and cut out a circle. Save as PNG or WebP. |
 | `grayscale()` / `greyscale()` | Desaturate. |
 | `negate()` | Invert colors. |
 | `normalize()` / `normalise()` | Stretch contrast to the full 0–255 range. |
@@ -274,6 +276,8 @@ await canvas.text('Hello world!', {
 ```
 
 `canvas.textBg(str, opts)` draws the same text with an automatic background pill behind it (`bg`, `bgPadding`, `borderRadius` options).
+
+Both methods break lines at `\n`. Pass `maxWidth` (pixels) to wrap long text, and `lineHeight` (a multiple of `size`, default 1.2) to space the lines.
 
 #### Emoji
 
