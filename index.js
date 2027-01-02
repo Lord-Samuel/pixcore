@@ -192,6 +192,20 @@ class PixCore {
         })
     }
 
+    roundCorners(radius = 16) {
+        if (!Number.isFinite(radius) || radius < 0) throw new Error(`roundCorners: radius must be a number >= 0, got ${radius}`)
+        return this._apply(img => ops.roundCorners(img, radius))
+    }
+
+    /** Centre-crop to a square, then cut out a circle. */
+    circle() {
+        return this._apply(img => {
+            const size = Math.min(img.width, img.height)
+            const square = ops.crop(img, (img.width - size) >> 1, (img.height - size) >> 1, size, size)
+            return ops.roundCorners(square, size / 2)
+        })
+    }
+
     jpeg(opts = {}) { this._targetFormat = { format: 'jpeg', ...opts }; return this }
     jpg(opts = {}) { return this.jpeg(opts) }
     png(opts = {}) { this._targetFormat = { format: 'png', ...opts }; return this }
