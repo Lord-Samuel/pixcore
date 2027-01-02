@@ -1,6 +1,6 @@
 {
   "name": "pixcore",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "type": "module",
   "description": "Lightweight, fast, zero-dependency image processing + canvas library for Node.js",
   "keywords": [
