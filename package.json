@@ -34,7 +34,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test",
-    "lint": "node --check index.js && node --check src/animated.js && node --check src/canvas.js && node --check src/color.js && node --check src/decode.js && node --check src/emoji.js && node --check src/encode.js && node --check src/exif.js && node --check src/ops.js && node --check src/raster.js",
+    "lint": "node --check index.js && node --check src/animated.js && node --check src/canvas.js && node --check src/color.js && node --check src/decode.js && node --check src/emoji.js && node --check src/encode.js && node --check src/exif.js && node --check src/ops.js && node --check src/raster.js && node --check src/gif.js && node --check src/hdr.js && node --check src/mp4.js && node --check src/video.js && node --check src/video-worker.js && node --check src/h264.js && node --check src/h265.js",
     "prepack": "npm test"
   },
   "dependencies": {
@@ -42,9 +42,6 @@
     "jpeg-js": "^0.4.4",
     "opentype.js": "^1.3.4",
     "pngjs": "^7.0.0"
-  },
-  "optionalDependencies": {
-    "@resvg/resvg-wasm": "^2.6.0"
   },
   "engines": {
     "node": ">=18.0.0"
