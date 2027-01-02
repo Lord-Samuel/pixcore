@@ -1,4 +1,4 @@
-/** Minimal MP4/MOV demuxer: pulls the H.264 or HEVC video track's samples and timing. */
+// Just enough MP4/MOV demuxing to get the H.264/HEVC samples and their timing.
 
 function boxes(buf, start, end) {
     const out = []
@@ -21,7 +21,7 @@ const MAX_SAMPLES = 1e6
 
 const isMp4 = buf => buf.length >= 12 && ['ftyp', 'moov'].includes(buf.toString('latin1', 4, 8))
 
-/** First real edit of the track: where playback starts and how long it lasts. */
+/** First non-empty edit: where playback starts and for how long. */
 function readEdit(buf, trak, moov) {
     const elst = path(buf, trak, 'edts', 'elst')
     if (!elst) return null
@@ -34,7 +34,7 @@ function readEdit(buf, trak, moov) {
     for (let i = 0; i < count; i++) {
         const at = elst.start + 8 + i * step
         const mediaTime = read(at + (wide ? 8 : 4), true)
-        if (mediaTime < 0) continue // empty edit (a delay before the video)
+        if (mediaTime < 0) continue // empty edit, i.e. a start delay
         const mvhd = child(buf, moov, 'mvhd')
         const movieScale = buf.readUInt32BE(mvhd.start + (buf[mvhd.start] === 1 ? 20 : 12))
         return { mediaTime, duration: read(at, false) / movieScale }
@@ -50,7 +50,6 @@ function sampleTable(buf, stbl) {
     if (count > MAX_SAMPLES) throw new Error('mp4: file is truncated or damaged')
     const samples = Array.from({ length: count }, (_, i) => ({ size: fixed || u32(stsz.start + 12 + i * 4) }))
 
-    // chunk offsets + sample-to-chunk -> per-sample file offset
     const co = get('stco') || get('co64'), wide = co.type === 'co64'
     const chunks = Array.from({ length: u32(co.start + 4) }, (_, i) =>
         wide ? Number(buf.readBigUInt64BE(co.start + 8 + i * 8)) : u32(co.start + 8 + i * 4))
@@ -67,7 +66,7 @@ function sampleTable(buf, stbl) {
         }
     }
 
-    // decode times (stts) plus composition offsets (ctts, needed for B-frames)
+    // stts gives decode times, ctts the offsets needed for B-frames
     const expand = (box, fn) => {
         if (!box) return
         for (let e = 0, i = 0; e < u32(box.start + 4); e++) {
@@ -82,7 +81,7 @@ function sampleTable(buf, stbl) {
     return samples
 }
 
-/** Samples of a fragmented MP4: each moof box describes the data after it. */
+/** Fragmented MP4: each moof describes the data that follows it. */
 function fragmentSamples(buf, top, moov, trackId, samples) {
     const u32 = o => buf.readUInt32BE(o)
     const mvex = child(buf, moov, 'mvex')
@@ -92,7 +91,7 @@ function fragmentSamples(buf, top, moov, trackId, samples) {
         duration: trex ? u32(trex.start + 12) : 0,
         size: trex ? u32(trex.start + 16) : 0
     }
-    // carry on after any samples that moov already holds
+    // continue after any samples already in moov
     let dts = samples.reduce((sum, s) => sum + s.duration, 0)
 
     for (const moof of top.filter(b => b.type === 'moof')) {
@@ -107,7 +106,7 @@ function fragmentSamples(buf, top, moov, trackId, samples) {
             if (flags & 0x02) at += 4
             let { duration, size } = id === trackId ? defaults : { duration: 0, size: 0 }
             if (id !== trackId) {
-                // Only its data length matters, to place a later traf.
+                // other track: only its size matters, to locate later trafs
                 const other = mvex && boxes(buf, mvex.start, mvex.end)
                     .find(b => b.type === 'trex' && u32(b.start + 4) === id)
                 if (other) size = u32(other.start + 16)
@@ -156,11 +155,10 @@ function setTimes(samples, timescale, edit) {
     }
 }
 
-/** avcC box -> NAL length size, parameter sets, profile, bit depth. */
 function readAvcC(buf, box) {
     const paramSets = []
     let off = box.start + 5
-    for (const mask of [0x1f, 0xff]) { // SPS list, then PPS list
+    for (const mask of [0x1f, 0xff]) { // SPS then PPS
         for (let n = buf[off++] & mask; n > 0; n--) {
             const len = buf.readUInt16BE(off)
             paramSets.push(buf.subarray(off + 2, off + 2 + len))
@@ -170,12 +168,11 @@ function readAvcC(buf, box) {
     return { codec: 'h264', nalSize: (buf[box.start + 4] & 3) + 1, paramSets, profile: buf[box.start + 1] }
 }
 
-/** hvcC box -> the same, for HEVC (VPS, SPS, PPS and SEI arrays). */
 function readHvcC(buf, box) {
     const paramSets = []
     let off = box.start + 23
     for (let arrays = buf[box.start + 22]; arrays > 0; arrays--) {
-        off++ // NAL type
+        off++
         let n = buf.readUInt16BE(off)
         for (off += 2; n > 0; n--) {
             const len = buf.readUInt16BE(off)
@@ -214,12 +211,15 @@ function readMp4(buf) {
         const config = extra.find(b => b.type === (avc ? 'avcC' : 'hvcC'))
         const setup = avc ? readAvcC(buf, config) : readHvcC(buf, config)
 
-        // colour description, if the file has one
-        const colr = extra.find(b => b.type === 'colr' && buf.toString('latin1', b.start, b.start + 4) === 'nclx')
-        const bt709 = colr ? buf.readUInt16BE(colr.start + 8) === 1 : height >= 720
-        const fullRange = colr ? !!(buf[colr.start + 10] & 0x80) : false
+        // color info, if present
+        const colr = extra.find(b => b.type === 'colr' && ['nclx', 'nclc'].includes(buf.toString('latin1', b.start, b.start + 4)))
+        // CICP values, 2 = unspecified
+        const matrix = colr ? buf.readUInt16BE(colr.start + 8) : 2
+        const transfer = colr ? buf.readUInt16BE(colr.start + 6) : 2
+        const bt709 = matrix === 2 ? height >= 720 : matrix === 1
+        const fullRange = colr && colr.end - colr.start > 10 ? !!(buf[colr.start + 10] & 0x80) : false
 
-        // display rotation from the track header matrix (phone videos)
+        // phones store rotation in the tkhd matrix
         const tkhd = child(buf, trak, 'tkhd')
         const m = tkhd.start + (buf[tkhd.start] === 1 ? 52 : 40)
         const rotation = (Math.round(Math.atan2(buf.readInt32BE(m + 4), buf.readInt32BE(m)) / (Math.PI / 2)) * 90 + 360) % 360
@@ -233,13 +233,13 @@ function readMp4(buf) {
         setTimes(samples, timescale, edit)
         const end = samples.reduce((d, s) => Math.max(d, s.time + s.length), 0)
         const duration = edit?.duration ? Math.min(end, edit.duration) : end
-        // Samples outside the edit are still needed for decoding, but never shown.
+        // frames outside the edit are still decoded, just never shown
         const shown = samples
             .filter(s => s.time + s.length > 1e-6 && s.time < duration - 1e-6)
             .sort((a, b) => a.pts - b.pts)
         if (!shown.length) throw new Error('mp4: the edit list leaves no frames to show')
 
-        return { width, height, rotation, bt709, fullRange, ...setup, samples, shown, duration }
+        return { width, height, rotation, bt709, matrix, transfer, fullRange, ...setup, samples, shown, duration }
     }
     throw new Error('mp4: no video track found')
 }
@@ -248,7 +248,7 @@ function parseMp4(buf) {
     try {
         return readMp4(buf)
     } catch (error) {
-        // a short or damaged file trips Buffer bounds checks or missing boxes
+        // damaged files show up as out-of-bounds reads or missing boxes
         if (error instanceof RangeError || error instanceof TypeError) {
             throw new Error('mp4: file is truncated or damaged', { cause: error })
         }
