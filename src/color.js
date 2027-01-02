@@ -36,9 +36,8 @@ function hslToRgb(h, s, l) {
 }
 
 /**
- * Parse a CSS-style color string into {r,g,b,a} with r/g/b in 0-255 and a in 0-1.
- * Supports: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(...), rgba(...), hsl(...), hsla(...),
- * a small set of named colors, and "transparent".
+ * CSS color string -> { r, g, b, a } (rgb 0-255, a 0-1).
+ * Handles hex, rgb(a), hsl(a), a few named colors and "transparent".
  */
 function parseColor(input) {
     if (input && typeof input === 'object' && 'r' in input) {
@@ -60,7 +59,7 @@ function parseColor(input) {
         return { r: byte(0), g: byte(2), b: byte(4), a: full.length === 8 ? byte(6) / 255 : 1 }
     }
 
-    // rgb()/rgba()/hsl()/hsla(), with comma or space syntax
+    // comma or space separated
     const fn = str.match(/^(rgb|hsl)a?\(([^()]*)\)$/)
     if (fn) {
         const parts = fn[2].trim().split(/\s*[,/]\s*|\s+/)
@@ -82,7 +81,7 @@ function parseColor(input) {
     throw new Error(`Unrecognized color format: ${input}`)
 }
 
-/** Background option (array, color string or {r,g,b,a}) -> [r,g,b,a], all 0-255. */
+/** Array, color string or {r,g,b,a} -> [r, g, b, a], all 0-255. */
 function toRgbaArray(input) {
     if (Array.isArray(input) || ArrayBuffer.isView(input)) {
         return [input[0] || 0, input[1] || 0, input[2] || 0, input[3] ?? 255]
