@@ -578,7 +578,29 @@ function computeStats({ data }) {
     return { channels };
 }
 
+/** Rounds the corners by fading alpha, anti-aliased. */
+function roundCorners({ data, width, height }, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    const out = new Uint8Array(data);
+    const edge = Math.ceil(r);
+    for (let y = 0; y < height; y++) {
+        if (y >= edge && y < height - edge) continue;
+        const dy = Math.max(r - (y + 0.5), (y + 0.5) - (height - r), 0);
+        for (let x = 0; x < width; x++) {
+            const dx = Math.max(r - (x + 0.5), (x + 0.5) - (width - r), 0);
+            if (!dx || !dy) continue;
+            const coverage = Math.min(1, Math.max(0, r - Math.hypot(dx, dy) + 0.5));
+            const i = (y * width + x) * 4;
+            out[i + 3] = Math.round(out[i + 3] * coverage);
+            // don't leave the cut-off picture behind in the invisible pixels
+            if (!out[i + 3]) out.fill(0, i, i + 3);
+        }
+    }
+    return { data: out, width, height };
+}
+
 export {
+    roundCorners,
     crop, resizeBilinear, resizeSmooth, resizeCover, resizeContain,
     grayscale, flip, flop, rotate90,
     negate, normalize, tint, blur, sharpen, extend, trim, composite,
