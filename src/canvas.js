@@ -191,6 +191,8 @@ function isOpaque(fill) {
     return parseColor(fill).a >= 1
 }
 
+const graphemes = new Intl.Segmenter()
+
 class Canvas {
     constructor(width, height, { background } = {}) {
         this.width = width
@@ -257,14 +259,55 @@ class Canvas {
      * text(str, { x, y, size, color, font, align, strokeColor, strokeWidth, emojiFont, colorFont })
      *
      * x, y is the baseline origin. font is a .ttf/.otf path (needs opentype.js).
+     * Text breaks at \n, and wraps at maxWidth (px) if given. lineHeight is a
+     * multiple of size.
      *
      * Emoji come from one of two font formats:
      *   colorFont - COLR/CPAL vector font, tried first. No default.
      *   emojiFont - CBDT/CBLC bitmap font. Defaults to the bundled one.
      * An emoji neither font covers is skipped with a console.warn.
      */
-    async text(str, { x, y, size = 24, color = '#000000', font, align = 'left', strokeColor, strokeWidth = 0, emojiFont = BUNDLED_EMOJI_FONT, colorFont } = {}) {
+    async text(str, { x, y, size = 24, color = '#000000', font, align = 'left', strokeColor, strokeWidth = 0, emojiFont = BUNDLED_EMOJI_FONT, colorFont, maxWidth, lineHeight = 1.2 } = {}) {
         if (!font) throw new Error('canvas.text() requires a font file path via { font }')
+        const lines = await this._wrap(str, { size, font, emojiFont, colorFont, maxWidth, lineHeight })
+        const style = { size, color, font, align, strokeColor, strokeWidth, emojiFont, colorFont }
+        for (let i = 0; i < lines.length; i++) {
+            await this._drawLine(lines[i], { ...style, x, y: y + i * size * lineHeight })
+        }
+        return this
+    }
+
+    async _wrap(str, { maxWidth, lineHeight, ...fontOpts }) {
+        if (maxWidth !== undefined && !(maxWidth > 0)) throw new Error(`canvas.text(): maxWidth must be a positive number, got ${maxWidth}`)
+        if (!(lineHeight > 0)) throw new Error(`canvas.text(): lineHeight must be a positive number, got ${lineHeight}`)
+        const paragraphs = String(str).split(/\r?\n/)
+        if (maxWidth === undefined) return paragraphs
+
+        const fits = async s => (await this._layout(s, fontOpts)).totalWidth <= maxWidth
+        const lines = []
+        for (const paragraph of paragraphs) {
+            let line = ''
+            for (const word of paragraph.split(' ').filter(Boolean)) {
+                const joined = line ? `${line} ${word}` : word
+                if (await fits(joined)) { line = joined; continue }
+                if (line) lines.push(line)
+                if (await fits(word)) { line = word; continue }
+                // one word wider than the box: break it, keeping emoji sequences whole
+                line = ''
+                for (const { segment } of graphemes.segment(word)) {
+                    if (line && !(await fits(line + segment))) {
+                        lines.push(line)
+                        line = ''
+                    }
+                    line += segment
+                }
+            }
+            lines.push(line)
+        }
+        return lines
+    }
+
+    async _drawLine(str, { x, y, size, color, font, align, strokeColor, strokeWidth, emojiFont, colorFont }) {
         const { loadedFont, colorFontObj, runs, totalWidth } = await this._layout(str, { size, font, emojiFont, colorFont })
 
         let cursorX = x
@@ -287,7 +330,6 @@ class Canvas {
                 cursorX += await this._drawEmojiGlyph(run.glyph, cursorX, y, size)
             }
         }
-        return this
     }
 
     async _layout(str, { size, font, emojiFont, colorFont }) {
@@ -469,24 +511,28 @@ class Canvas {
     }
 
     async textBg(str, { bg = 'rgba(0,0,0,0.5)', bgPadding = 10, borderRadius = 6, ...opts } = {}) {
-        const { x, y, size = 24, font, align = 'left', emojiFont = BUNDLED_EMOJI_FONT, colorFont } = opts
+        const { x, y, size = 24, font, align = 'left', emojiFont = BUNDLED_EMOJI_FONT, colorFont, maxWidth, lineHeight = 1.2 } = opts
         if (!font) throw new Error('canvas.textBg() requires a font file path via { font }')
-        const { totalWidth } = await this._layout(str, { size, font, emojiFont, colorFont })
+        const fontOpts = { size, font, emojiFont, colorFont }
+        const lines = await this._wrap(str, { ...fontOpts, maxWidth, lineHeight })
+        const widths = []
+        for (const line of lines) widths.push((await this._layout(line, fontOpts)).totalWidth)
+        const width = Math.max(...widths)
 
-        let drawX = x
-        if (align === 'center') drawX = x - totalWidth / 2
-        else if (align === 'right') drawX = x - totalWidth
+        let left = x
+        if (align === 'center') left = x - width / 2
+        else if (align === 'right') left = x - width
 
         this.rect({
-            x: drawX - bgPadding,
+            x: left - bgPadding,
             y: y - size - bgPadding,
-            width: totalWidth + bgPadding * 2,
-            height: size + bgPadding * 2,
+            width: width + bgPadding * 2,
+            height: size + (lines.length - 1) * size * lineHeight + bgPadding * 2,
             radius: borderRadius,
             fill: bg
         })
 
-        await this.text(str, { ...opts, x: drawX, align: 'left' })
+        await this.text(str, opts)
         return this
     }
 
