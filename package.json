@@ -1,6 +1,6 @@
 {
   "name": "pixcore",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "type": "module",
   "description": "Lightweight, fast, zero-dependency image processing + canvas library for Node.js",
   "keywords": [
@@ -21,13 +21,13 @@
     "bot",
     "thumbnail"
   ],
-  "homepage": "https://github.com/Lord-Samuel/Pixcore#readme",
+  "homepage": "https://github.com/Lord-Samuel/pixcore#readme",
   "bugs": {
-    "url": "https://github.com/Lord-Samuel/Pixcore/issues"
+    "url": "https://github.com/Lord-Samuel/pixcore/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Lord-Samuel/Pixcore.git"
+    "url": "git+https://github.com/Lord-Samuel/pixcore.git"
   },
   "license": "MIT",
   "author": "Samuel Rebix",
