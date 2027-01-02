@@ -193,6 +193,7 @@ class PixCore {
     }
 
     jpeg(opts = {}) { this._targetFormat = { format: 'jpeg', ...opts }; return this }
+    jpg(opts = {}) { return this.jpeg(opts) }
     png(opts = {}) { this._targetFormat = { format: 'png', ...opts }; return this }
     webp(opts = {}) { this._targetFormat = { format: 'webp', ...opts }; return this }
 
