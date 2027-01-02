@@ -3,10 +3,11 @@ import { parseMp4 } from './mp4.js'
 import { createH264Decoder } from './h264.js'
 import { createH265Decoder } from './h265.js'
 import { rotate90, resizeSmooth } from './ops.js'
+import { hdrToSdr } from './hdr.js'
 
 const START_CODE = Buffer.from([0, 0, 0, 1])
 
-/** MP4 length-prefixed NAL units -> Annex B, with parameter sets ahead of key frames. */
+/** MP4 length-prefixed NALs -> Annex B, with parameter sets before key frames. */
 function accessUnit(buf, video, sample, withParams = false) {
     if (!(sample.offset + sample.size <= buf.length)) throw new Error('mp4: file is truncated or damaged')
     const parts = []
@@ -17,7 +18,7 @@ function accessUnit(buf, video, sample, withParams = false) {
         const nal = buf.subarray(off, Math.min(off + len, end))
         if (video.codec === 'hevc') {
             const type = (nal[0] >> 1) & 0x3f
-            if (type === 19 || type === 20) idr = true // safe place to start
+            if (type === 19 || type === 20) idr = true // safe to start decoding here
             if (type >= 16 && type <= 21) keyed = true
         } else if ((nal[0] & 0x1f) === 5) idr = keyed = true
         parts.push(START_CODE, nal)
@@ -27,13 +28,20 @@ function accessUnit(buf, video, sample, withParams = false) {
     return { data: Buffer.concat(parts), idr }
 }
 
-function toRgba({ width, height, yuv }, { bt709, fullRange }) {
+function toRgba(frame, video) {
+    const { width, height, yuv } = frame
+    const { fullRange } = video
+    // prefer what the HEVC stream says over the container
+    const matrix = frame.matrix !== undefined && frame.matrix !== 2 ? frame.matrix : video.matrix
+    const transfer = frame.transfer !== undefined && frame.transfer !== 2 ? frame.transfer : video.transfer
     const data = new Uint8ClampedArray(width * height * 4)
     const cw = (width + 1) >> 1, ch = (height + 1) >> 1
     const uOff = width * height, vOff = uOff + cw * ch
     const yScale = fullRange ? 1 : 255 / 219
     const cScale = fullRange ? 1 : 255 / 224
-    const [kr, kb] = bt709 ? [0.2126, 0.0722] : [0.299, 0.114]
+    const [kr, kb] = matrix === 9 || matrix === 10 ? [0.2627, 0.0593]
+        : matrix === 1 || (matrix === 2 && video.bt709) ? [0.2126, 0.0722]
+            : [0.299, 0.114]
     const kg = 1 - kr - kb
     const rv = 2 * (1 - kr) * cScale, bu = 2 * (1 - kb) * cScale
     const gu = bu * kb / kg, gv = rv * kr / kg
@@ -50,10 +58,10 @@ function toRgba({ width, height, yuv }, { bt709, fullRange }) {
             data[d + 3] = 255
         }
     }
+    if (transfer === 16 || transfer === 18) hdrToSdr(data, transfer)
     return { data: new Uint8Array(data.buffer), width, height }
 }
 
-/** Upright RGBA image, scaled so its longest side is at most maxSize. */
 function finish(frame, video, maxSize) {
     let img = toRgba(frame, video)
     const scale = maxSize ? Math.min(1, maxSize / Math.max(img.width, img.height)) : 1
@@ -64,7 +72,6 @@ function finish(frame, video, maxSize) {
     return img
 }
 
-/** Display-order sample covering `time` (seconds). */
 function indexAt(shown, time) {
     let lo = 0, hi = shown.length - 1
     while (lo < hi) {
@@ -75,28 +82,26 @@ function indexAt(shown, time) {
     return lo
 }
 
-/** Decode just far enough to collect the wanted frames: Map(sample -> image). */
+/** Decodes only as far as needed: Map(sample -> image). */
 async function decodeSamples(buf, video, wanted, maxSize) {
     const { samples } = video
     const earliest = Math.min(...[...wanted].map(s => s.time))
 
-    // Skip ahead to the last IDR frame at or before the first wanted time.
+    // jump to the last IDR at or before the first frame we want
     let start = 0
     for (let i = 1; i < samples.length; i++) {
         if (samples[i].time <= earliest && accessUnit(buf, video, samples[i]).idr) start = i
     }
 
     const hevc = video.codec === 'hevc'
-    if (hevc && video.bitDepth > 8) {
-        throw new Error(`video: ${video.bitDepth}-bit HEVC (often HDR) is not supported (only 8-bit)`)
-    }
+    if (hevc && video.bitDepth > 12) throw new Error(`video: ${video.bitDepth}-bit HEVC is not supported`)
     const decoder = await (hevc ? createH265Decoder() : createH264Decoder())
     const found = new Map()
     const keep = (sample, frame) => {
         if (wanted.has(sample)) found.set(sample, finish(frame, video, maxSize))
     }
-    // OpenH264 emits in display order, so its n-th output is the n-th by time.
-    // libde265 returns each frame with the pts it was pushed with: the sample index.
+    // OpenH264 outputs in display order; libde265 hands back the pts we pushed
+    // (the sample index).
     const order = hevc ? null : samples.slice(start).sort((a, b) => a.pts - b.pts)
     let n = 0
     const collect = output => {
@@ -138,7 +143,6 @@ function checkMaxSize(maxSize) {
     if (maxSize && !(maxSize >= 1)) throw new Error(`video: "maxSize" must be at least 1 (or 0 for full size), got ${maxSize}`)
 }
 
-/** The single frame on screen at `at` seconds. */
 async function frameInThread(input, { at = 0, maxSize } = {}) {
     checkMaxSize(maxSize)
     const buf = Buffer.from(input)
@@ -150,7 +154,6 @@ async function frameInThread(input, { at = 0, maxSize } = {}) {
     return { ...img, format: 'mp4', originalSize: buf.length }
 }
 
-/** Sampled frames of a clip, in the same shape as a decoded animated WebP. */
 async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize = 512 } = {}) {
     checkMaxSize(maxSize)
     const buf = Buffer.from(input)
@@ -162,7 +165,7 @@ async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize
     const { shown } = video
     const length = Math.min(duration, video.duration - start)
     const count = Math.max(1, Math.ceil(length * fps - 1e-6))
-    const picks = [] // { sample, duration in ms }, repeats merged
+    const picks = []
     for (let i = 0; i < count; i++) {
         const sample = shown[indexAt(shown, start + i / fps)]
         const ms = Math.round(Math.min((i + 1) / fps, length) * 1000) - Math.round(i / fps * 1000)
@@ -186,8 +189,8 @@ async function clipInThread(input, { start = 0, duration = 10, fps = 10, maxSize
 }
 
 /**
- * Decode in a worker thread. The WASM decoder can loop forever on a corrupt
- * stream, and only terminating its thread can stop it.
+ * Decode in a worker. A corrupt stream can send the WASM decoder into an
+ * infinite loop, and killing the thread is the only way out.
  */
 function inWorker(task, input, opts) {
     const { timeout = 30000, ...options } = opts || {}
