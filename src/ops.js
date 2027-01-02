@@ -1,7 +1,7 @@
 import { toRgbaArray } from './color.js'
 
-// Filtering must happen on premultiplied alpha, otherwise the (invisible)
-// color of transparent pixels bleeds into edges as dark fringes.
+// Filter in premultiplied alpha, or the hidden color of transparent pixels
+// bleeds into the edges as a dark fringe.
 function premultiply(img) {
     if (!detectAlphaUsage(img)) return img
     const data = new Uint8Array(img.data)
@@ -33,7 +33,6 @@ function crop({ data, width, height }, x, y, w, h) {
     h = Math.max(1, Math.min(h, height - y));
 
     const out = new Uint8Array(w * h * 4);
-    // Full-width crop: contiguous region, single copy.
     if (x === 0 && w === width) {
         out.set(data.subarray(y * width * 4, (y + h) * width * 4));
         return { data: out, width: w, height: h };
@@ -55,8 +54,8 @@ function downsampleBy2({ data, width, height }, { halveW = true, halveH = true }
 
     if (halveW && halveH && newW * 2 <= width && newH * 2 <= height) {
         for (let y = 0; y < newH; y++) {
-            let s0 = (y * 2) * width * 4;        // top row pointer
-            let s1 = s0 + width * 4;             // bottom row pointer
+            let s0 = (y * 2) * width * 4;
+            let s1 = s0 + width * 4;
             let d = y * newW * 4;
             for (let x = 0; x < newW; x++) {
                 out[d] = (data[s0] + data[s0 + 4] + data[s1] + data[s1 + 4] + 2) >> 2;
@@ -97,7 +96,7 @@ function downsampleBy2({ data, width, height }, { halveW = true, halveH = true }
     return { data: out, width: newW, height: newH };
 }
 
-/** Quality-preserving resize: repeated box-averaging before final bilinear pass. */
+/** Halve repeatedly before the final bilinear pass so downscales don't alias. */
 function resizeSmooth(img, targetW, targetH) {
     targetW = Math.max(1, Math.round(targetW));
     targetH = Math.max(1, Math.round(targetH));
@@ -119,8 +118,7 @@ function resizeBilinear({ data, width, height }, targetW, targetH) {
     const xRatio = width / targetW;
     const yRatio = height / targetH;
 
-    // Precompute horizontal sample offsets/weights once instead of per row:
-    // saves targetH * targetW floor/min/frac computations.
+    // precompute x offsets and weights once rather than per row
     const xOff0 = new Int32Array(targetW);
     const xOff1 = new Int32Array(targetW);
     const xW = new Float32Array(targetW);
@@ -164,7 +162,7 @@ function resizeBilinear({ data, width, height }, targetW, targetH) {
     return { data: out, width: targetW, height: targetH };
 }
 
-/** cover: fill box, crop overflow */
+/** Fill the box and crop the overflow. */
 function resizeCover(img, targetW, targetH) {
     targetW = Math.max(1, Math.round(targetW));
     targetH = Math.max(1, Math.round(targetH));
@@ -177,7 +175,7 @@ function resizeCover(img, targetW, targetH) {
     return crop(scaled, cropX, cropY, targetW, targetH);
 }
 
-/** contain: fit inside box preserving aspect ratio, then pad to exact target size */
+/** Fit inside the box, then pad to the exact size. */
 function resizeContain({ data, width, height }, targetW, targetH, { background = [0, 0, 0, 0] } = {}) {
     targetW = Math.max(1, Math.round(targetW));
     targetH = Math.max(1, Math.round(targetH));
@@ -216,7 +214,6 @@ function flip({ data, width, height }) {
 }
 
 function flop({ data, width, height }) {
-    // Uint32 view: one read/write per pixel instead of four.
     const out = new Uint8Array(data.length);
     const src32 = new Uint32Array(data.buffer, data.byteOffset, width * height);
     const dst32 = new Uint32Array(out.buffer);
@@ -230,10 +227,8 @@ function flop({ data, width, height }) {
     return { data: out, width, height };
 }
 
-/** 90deg clockwise rotation */
 function rotate90({ data, width, height }) {
-    // Uint32 pixel moves (one op per pixel) with the same size-based
-    // tiled fallback for cache locality on large images.
+    // move whole pixels as uint32, tiled on big images for cache locality
     const out = new Uint8Array(data.length);
     const newW = height, newH = width;
     const src32 = new Uint32Array(data.buffer, data.byteOffset, width * height);
@@ -299,7 +294,7 @@ function normalize({ data, width, height }) {
 }
 
 function tint({ data, width, height }, color) {
-    const [r, g, b] = toRgbaArray(color); // [r, g, b], a color string or {r, g, b}
+    const [r, g, b] = toRgbaArray(color); // [r, g, b], color string or {r, g, b}
     const out = new Uint8Array(data.length);
     for (let i = 0; i < data.length; i += 4) {
         out[i] = Math.round((data[i] * r) / 255);
@@ -310,7 +305,6 @@ function tint({ data, width, height }, color) {
     return { data: out, width, height };
 }
 
-/** box blur - separable */
 function blur(img, radius = 2) {
     if (!Number.isFinite(radius)) throw new Error(`blur: radius must be a number, got ${radius}`);
     radius = Math.max(1, Math.round(radius));
@@ -360,7 +354,6 @@ function boxBlurPass({ data, width, height }, radius, isHorizontal) {
     return { data: out, width, height };
 }
 
-/** unsharp-mask sharpen via 3x3 convolution */
 function sharpen(img, amount = 1) {
     if (!Number.isFinite(amount)) throw new Error(`sharpen: amount must be a number, got ${amount}`);
     const kernel = [
@@ -437,7 +430,6 @@ function convolve3x3({ data, width, height }, kernel) {
 
 function clamp8(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
 
-/** pad canvas with fill color */
 function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right = 0, background = [0, 0, 0, 0] }) {
     if (![top, bottom, left, right].every(v => Number.isInteger(v) && v >= 0)) {
         throw new Error('extend: top, bottom, left and right must be whole numbers >= 0');
@@ -446,7 +438,6 @@ function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right 
     const newW = width + left + right;
     const newH = height + top + bottom;
     const out = new Uint8Array(newW * newH * 4);
-    // Fill via a Uint32 view — single native fill instead of 4 writes/pixel.
     const [r, g, b, a] = background;
     if (r || g || b || a) {
         new Uint32Array(out.buffer).fill(
@@ -461,12 +452,7 @@ function extend({ data, width, height }, { top = 0, bottom = 0, left = 0, right 
     return { data: out, width: newW, height: newH };
 }
 
-/** trim background borders */
-/**
- * Finds the tightest rectangle enclosing non-background content.
- * Returns { left, top, right, bottom } (inclusive) or null if the whole
- * image matches the background (nothing to keep).
- */
+/** Bounding box { left, top, right, bottom } of non-background pixels, or null. */
 function findContentBounds({ data, width, height }, { threshold = 10, background } = {}) {
     background = background ? toRgbaArray(background) : [data[0], data[1], data[2], data[3]];
     const matchesBg = (i) => {
@@ -516,11 +502,10 @@ function findContentBounds({ data, width, height }, { threshold = 10, background
 
 function trim({ data, width, height }, opts = {}) {
     const box = findContentBounds({ data, width, height }, opts);
-    if (!box) return { data, width, height }; // all background: nothing to trim
+    if (!box) return { data, width, height }; // all background, nothing to trim
     return crop({ data, width, height }, box.left, box.top, box.right - box.left + 1, box.bottom - box.top + 1);
 }
 
-/** overlay with proper alpha blending. */
 function composite(base, overlayImg, { left = 0, top = 0 } = {}) {
     const out = new Uint8Array(base.data);
     left = Math.round(left);
@@ -535,7 +520,7 @@ function composite(base, overlayImg, { left = 0, top = 0 } = {}) {
             const dstIdx = (dstRow * base.width + dstCol) * 4;
             const srcA8 = overlayImg.data[srcIdx + 3];
             if (srcA8 === 0) continue;
-            // Fully opaque overlay pixel: straight copy, no blending math.
+            // opaque pixel, no blending needed
             if (srcA8 === 255) {
                 out[dstIdx] = overlayImg.data[srcIdx];
                 out[dstIdx + 1] = overlayImg.data[srcIdx + 1];
