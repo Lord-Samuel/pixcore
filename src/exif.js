@@ -1,18 +1,18 @@
 import Crypto from 'crypto'
 
-const EXIF_FLAG_BIT = 0x08 // VP8X flags byte, bit 3: "has EXIF metadata"
+const EXIF_FLAG_BIT = 0x08 // VP8X "has EXIF" flag
 
-// Static TIFF header + IFD prefix. Frozen once; length at offset 14 is patched per-call.
+// TIFF header + IFD; the length at offset 14 is filled in per call
 const EXIF_ATTR = Buffer.from([
     0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x16, 0x00, 0x00, 0x00
 ])
 
-const RIFF = 0x46464952 // 'RIFF' LE
-const WEBP = 0x50424557 // 'WEBP' LE
-const FOURCC_VP8X = 0x58385056 // 'VP8X' LE
-const FOURCC_EXIF = 0x46495845 // 'EXIF' LE
+const RIFF = 0x46464952
+const WEBP = 0x50424557
+const FOURCC_VP8X = 0x58385056
+const FOURCC_EXIF = 0x46495845
 
 function buildExifData(metadata) {
     if (metadata.categories !== undefined && !Array.isArray(metadata.categories)) {
@@ -40,7 +40,7 @@ function buildExifData(metadata) {
     return exifData
 }
 
-/** Scan chunks as offsets — no per-chunk objects, no string fourcc. Returns { vp8x, spans }. */
+/** Finds chunk offsets. Returns { vp8x, spans }. */
 function scanChunks(buf) {
     let vp8x = -1
     const spans = []
@@ -79,7 +79,7 @@ function writeExif(webpBuffer, { width, height }, metadata = {}) {
     const exifPayloadLen = EXIF_ATTR.length + jsonLen
     const exifChunkLen = 8 + exifPayloadLen + (exifPayloadLen & 1)
 
-    const VP8X_LEN = 18 // 8 header + 10 payload
+    const VP8X_LEN = 18
 
     let keptLen = 0
     for (let i = 0; i < spans.length; i += 2) keptLen += spans[i + 1] - spans[i]
@@ -87,12 +87,11 @@ function writeExif(webpBuffer, { width, height }, metadata = {}) {
     const totalLen = 12 + VP8X_LEN + keptLen + exifChunkLen
     const out = Buffer.allocUnsafe(totalLen)
 
-    // RIFF header
     out.writeUInt32LE(RIFF, 0)
     out.writeUInt32LE(totalLen - 8, 4)
     out.writeUInt32LE(WEBP, 8)
 
-    // VP8X chunk — copy existing (set EXIF flag) or synthesize for simple-format WebPs.
+    // reuse the VP8X chunk, or make one for simple WebPs
     let pos = 12
     if (vp8x !== -1) {
         webpBuffer.copy(out, pos, vp8x, vp8x + VP8X_LEN)
@@ -109,13 +108,11 @@ function writeExif(webpBuffer, { width, height }, metadata = {}) {
     }
     pos += VP8X_LEN
 
-    // Remaining chunks: straight memcpy per span.
     for (let i = 0; i < spans.length; i += 2) {
         webpBuffer.copy(out, pos, spans[i], spans[i + 1])
         pos += spans[i + 1] - spans[i]
     }
 
-    // EXIF chunk written in place.
     out.writeUInt32LE(FOURCC_EXIF, pos)
     out.writeUInt32LE(exifPayloadLen, pos + 4)
     EXIF_ATTR.copy(out, pos + 8)
@@ -126,7 +123,7 @@ function writeExif(webpBuffer, { width, height }, metadata = {}) {
     return out
 }
 
-/** EXIF orientation (1-8) of a JPEG buffer; 1 if absent or unreadable. */
+/** EXIF orientation (1-8) of a JPEG, or 1 if there isn't one. */
 function readJpegOrientation(buf) {
     let off = 2
     while (off + 4 <= buf.length && buf[off] === 0xff) {
