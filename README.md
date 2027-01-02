@@ -55,7 +55,7 @@ const thumbnail = await (await pix.read(buffer))
 await fs.writeFile('./thumbnail.png', thumbnail)
 ```
 
-Reading auto-detects PNG, JPEG, WebP, animated WebP, or MP4 from the buffer's contents — no need to specify the source format.
+Reading auto-detects PNG, JPEG, GIF, WebP, animated WebP, or MP4 from the buffer's contents — no need to specify the source format.
 
 ## MP4 video (decode only)
 
@@ -90,13 +90,13 @@ All selected frames are held in memory, so keep clips short on a phone.
 
 Decoding runs in a worker thread, so it doesn't block your event loop. It gives up after 30 seconds (change with `{ timeout: ms }` on `read()` or `extractFrame()`), which also stops corrupt files that would otherwise hang the decoder. Trimmed clips follow the MP4 edit list.
 
-Supported: HEVC (`hvc1`/`hev1`, 8-bit 4:2:0), fragmented MP4, and H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: 10-bit/HDR, VP9, AV1, audio, MP4 encoding. H.264 and HEVC are patent-encumbered; check licensing before commercial distribution.
+Supported: HEVC (`hvc1`/`hev1`, 8/10/12-bit 4:2:0, with HDR converted to normal colours), fragmented MP4, and H.264 (progressive, 8-bit 4:2:0) in MP4/MOV, including phone rotation. Not supported: 10-bit H.264, VP9, AV1, audio, MP4 encoding. H.264 and HEVC are patent-encumbered; check licensing before commercial distribution.
 
 ## API
 
 ### `pix.read(input, options?)`
 
-Decodes a PNG, JPEG, WebP (static or animated) or MP4 `Buffer`, `Uint8Array` or `ArrayBuffer` and returns a `PixCore` instance for chaining. Async. `options` apply to MP4 only.
+Decodes a PNG, JPEG, GIF, WebP (static or animated) or MP4 `Buffer`, `Uint8Array` or `ArrayBuffer` and returns a `PixCore` instance for chaining. Async. `options` apply to MP4; animated GIF and WebP accept `{ maxPixels }` (default 100 million across all frames).
 
 ### `pix.extractFrame(input, options?)` / `pix.videoInfo(input)`
 
@@ -313,6 +313,7 @@ Or wrap the canvas as its own `PixCore` instance first (via `pix.fromCanvas(canv
 | | Decode | Encode |
 |---|---|---|
 | PNG | ✓ | ✓ |
+| GIF (still or animated) | ✓ | |
 | JPEG | ✓ | ✓ |
 | WebP (static) | ✓ | ✓ (+ sticker EXIF) |
 | WebP (animated) | ✓ | ✓ (+ sticker EXIF) |
