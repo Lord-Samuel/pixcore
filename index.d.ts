@@ -163,6 +163,10 @@ export class PixCore {
     /** multiples of 90 only */
     rotate(degrees?: number): this
 
+    roundCorners(radius?: number): this
+    /** centre square, cut to a circle */
+    circle(): this
+
     jpeg(options?: EncodeOptions): this
     jpg(options?: EncodeOptions): this
     png(options?: EncodeOptions): this
@@ -202,6 +206,10 @@ export interface TextOptions {
     align?: 'left' | 'center' | 'right'
     strokeColor?: Color
     strokeWidth?: number
+    /** wrap at this width in pixels */
+    maxWidth?: number
+    /** multiple of size, default 1.2 */
+    lineHeight?: number
     /** CBDT/CBLC font, defaults to the bundled one */
     emojiFont?: string
     /** COLR/CPAL font, tried first */
