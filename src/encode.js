@@ -9,9 +9,8 @@ const require = createRequire(import.meta.url)
 let webpEncodeFn;
 let webpInitialized = false;
 
-// Same byte sequence @jsquash/webp validates internally to pick its SIMD
-// or non-SIMD encoder. If we pass the wrong wasm, the encoder falls through
-// to fetching its own — which Node's fetch rejects for file:// URLs.
+// Same probe @jsquash/webp uses to pick SIMD or not. Give it the wrong wasm and
+// it tries to fetch its own, which fails on file:// URLs in Node.
 function detectSimd() {
     try {
         return WebAssembly.validate(new Uint8Array([
@@ -96,11 +95,7 @@ async function toWebp({ data, width, height }, quality = 80) {
     return Buffer.from(encoded)
 }
 
-/**
- * Encode a sequence of full-canvas RGBA frames as an animated WebP.
- * `frames`: array of { data, width, height, duration }. All frames must
- * share the same width/height — resize them to match before calling this.
- */
+/** Frames are { data, width, height, duration } and must all be the same size. */
 async function toAnimatedWebp(frames, { quality = 80, loop = 0, background = [0, 0, 0, 0] } = {}) {
     await initWebPEncoder()
 
